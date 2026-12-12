@@ -8,6 +8,7 @@
 //! - `/proc` est lu, jamais écrit : aucune ancre de jeu n'est inventée, aucun processus étranger
 //!   n'est adopté ni signalé.
 
+pub mod config;
 pub mod detector;
 pub mod discovery;
 pub mod env;
@@ -15,18 +16,22 @@ pub mod fakes;
 pub mod launcher;
 pub mod os_release;
 pub mod owner;
+pub mod packages;
 pub mod process;
 pub mod procs;
 pub mod runner;
 pub mod state;
 pub mod version;
 
+pub use config::{ConfigError, GameConfig};
 pub use detector::{LutrisDetector, BINARY_NAME, PACKAGE_NAME};
 pub use discovery::{
-    discover, discover_with_timeout, DiscoveryError, LutrisGame, LutrisPaths, DB_BUSY_TIMEOUT,
+    discover, discover_with_timeout, rename_game, DiscoveryError, LutrisGame, LutrisPaths,
+    DB_BUSY_TIMEOUT,
 };
 pub use env::{Environment, SystemEnvironment};
 pub use launcher::{check_binary, child_environment, parse_game_ref, run_game_uri};
+pub use packages::{install, remove, PackageCommand};
 pub use process::LutrisProcess;
 pub use procs::{
     exit_code, return_code_paths, valid_uuid, ProcInfo, ProcTable, LEGACY_EXIT_PREFIX,

@@ -146,7 +146,7 @@ fn paquet_officiel_fedora_disponible_en_0_5_14() {
 }
 
 #[test]
-fn version_non_validee_arch_0_5_23() {
+fn version_0_5_23_acceptee_arch() {
     let runner = FakeRunner::new().respond(
         "pacman -Qo",
         0,
@@ -156,10 +156,42 @@ fn version_non_validee_arch_0_5_23() {
         env_with("/usr/bin/lutris", "/usr/bin/lutris", Some(ARCH_RELEASE)),
         runner,
     );
+    let LutrisState::Available(install) = state else {
+        panic!("Available attendu : {state:?}");
+    };
+    assert_eq!(install.package.upstream, "0.5.23");
+    assert_eq!(install.package.version, "0.5.23-2");
+    assert_eq!(install.package.manager, PackageManager::Pacman);
+}
+
+#[test]
+fn version_0_5_23_acceptee_fedora() {
+    let runner = FakeRunner::new().respond("rpm -qf", 0, "lutris\t0.5.23\t2.fc46\n");
+    let (state, _) = detect(
+        env_with("/usr/bin/lutris", "/usr/bin/lutris", Some(FEDORA_RELEASE)),
+        runner,
+    );
+    let LutrisState::Available(install) = state else {
+        panic!("Available attendu : {state:?}");
+    };
+    assert_eq!(install.package.upstream, "0.5.23");
+}
+
+#[test]
+fn version_voisine_non_validee() {
+    let runner = FakeRunner::new().respond(
+        "pacman -Qo",
+        0,
+        "/usr/bin/lutris is owned by lutris 0.5.22-1\n",
+    );
+    let (state, _) = detect(
+        env_with("/usr/bin/lutris", "/usr/bin/lutris", Some(ARCH_RELEASE)),
+        runner,
+    );
     assert_eq!(
         state,
         LutrisState::UnvalidatedVersion {
-            version: "0.5.23-2".into()
+            version: "0.5.22-1".into()
         }
     );
 }

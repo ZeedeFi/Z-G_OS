@@ -24,6 +24,15 @@ pub trait Environment: Send + Sync {
     fn is_dir(&self, _path: &Path) -> bool {
         false
     }
+    /// Écrit un fichier complet. Indisponible par défaut : une doublure qui n'écrit pas ne peut pas
+    /// laisser croire qu'une écriture a eu lieu.
+    fn write_file(&self, _path: &Path, _content: &str) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+    /// Renomme un fichier. Dans le même dossier, c'est le remplacement atomique.
+    fn rename(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
 }
 
 /// Implémentation réelle. Lecture seule.
@@ -68,6 +77,14 @@ impl Environment for SystemEnvironment {
 
     fn is_dir(&self, path: &Path) -> bool {
         fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+    }
+
+    fn write_file(&self, path: &Path, content: &str) -> io::Result<()> {
+        fs::write(path, content)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
     }
 }
 

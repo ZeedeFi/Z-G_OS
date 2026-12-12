@@ -29,13 +29,36 @@ pub const DB_BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const REQUIRED_COLUMNS: &[&str] = &["id", "name", "installed", "configpath"];
 
 /// Colonnes lues si elles existent, ignorées sinon.
-pub const OPTIONAL_COLUMNS: &[&str] = &["slug", "runner", "platform", "directory"];
+pub const OPTIONAL_COLUMNS: &[&str] = &[
+    "slug",
+    "runner",
+    "platform",
+    "directory",
+    "has_custom_banner",
+    "has_custom_icon",
+    "has_custom_coverart_big",
+];
 
 /// Emplacements Lutris résolus pour l'utilisateur courant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LutrisPaths {
+    /// `CONFIG_DIR` : contient `lutris.conf` et le dossier `games/`.
     pub config_dir: PathBuf,
+    /// `DATA_DIR` : contient `pga.db` et `coverart/`.
+    pub data_dir: PathBuf,
     pub db_path: PathBuf,
+}
+
+impl LutrisPaths {
+    /// Dossier des fichiers de jeu (`<CONFIG_DIR>/games`).
+    pub fn games_dir(&self) -> PathBuf {
+        self.config_dir.join("games")
+    }
+
+    /// Dossier des illustrations téléchargées ou posées par l'utilisateur (`<DATA_DIR>/coverart`).
+    pub fn coverart_dir(&self) -> PathBuf {
+        self.data_dir.join("coverart")
+    }
 }
 
 impl LutrisPaths {
@@ -73,6 +96,7 @@ impl LutrisPaths {
         };
         Some(Self {
             config_dir,
+            data_dir,
             db_path,
         })
     }
@@ -150,6 +174,11 @@ pub struct LutrisGame {
     pub installed: bool,
     pub config_path: Option<String>,
     pub directory: Option<String>,
+    /// Illustrations personnelles posées par l'utilisateur (`has_custom_*`). Lutris ne stocke pas
+    /// l'image elle-même dans `pga.db` : seul le drapeau est connu ici.
+    pub custom_icon: bool,
+    pub custom_banner: bool,
+    pub custom_coverart: bool,
 }
 
 /// Pourquoi la lecture a échoué. Aucun de ces cas n'est corrigé automatiquement.
@@ -249,6 +278,13 @@ pub fn discover_with_timeout(
                 None => false,
             };
             let config_path = text(index("configpath"))?;
+            let flag = |name: &str| match index(name) {
+                Some(i) => row.get::<_, Option<i64>>(i).map(|v| v.unwrap_or(0) != 0),
+                None => Ok(false),
+            };
+            let custom_icon = flag("has_custom_icon")?;
+            let custom_banner = flag("has_custom_banner")?;
+            let custom_coverart = flag("has_custom_coverart_big")?;
             Ok(LutrisGame {
                 id,
                 name: text(index("name"))?.unwrap_or_default(),
@@ -258,6 +294,9 @@ pub fn discover_with_timeout(
                 installed: installed_flag && config_path.is_some(),
                 config_path,
                 directory: text(index("directory"))?,
+                custom_icon,
+                custom_banner,
+                custom_coverart,
             })
         })
         .map_err(classify_sql)?;
@@ -267,6 +306,37 @@ pub fn discover_with_timeout(
         games.push(g.map_err(classify_sql)?);
     }
     Ok(games)
+}
+
+/// Renomme un jeu : `UPDATE games SET name = ?1 WHERE id = ?2`.
+///
+/// C'est la seule écriture faite dans `pga.db`. `slug`, `configpath` et tous les autres champs
+/// restent inchangés : aucun fichier n'est renommé, aucun jeu n'est déplacé.
+///
+/// Le nom est refusé s'il est vide, plus long que 255 caractères ou s'il contient un caractère
+/// de contrôle. Un identifiant absent est une erreur explicite, jamais un succès silencieux.
+pub fn rename_game(path: &Path, id: i64, name: &str) -> Result<(), DiscoveryError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 255 || name.chars().any(|c| c.is_control()) {
+        return Err(DiscoveryError::QueryFailed("nom de jeu refusé".into()));
+    }
+    if !path.is_file() {
+        return Err(DiscoveryError::Missing);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(classify_sql)?;
+    conn.busy_timeout(DB_BUSY_TIMEOUT)
+        .map_err(|e| DiscoveryError::QueryFailed(e.to_string()))?;
+    let changed = conn
+        .execute(
+            "UPDATE games SET name = ?1 WHERE id = ?2",
+            rusqlite::params![name, id],
+        )
+        .map_err(classify_sql)?;
+    if changed == 0 {
+        return Err(DiscoveryError::QueryFailed(format!("jeu {id} absent")));
+    }
+    Ok(())
 }
 
 fn table_columns(conn: &Connection) -> Result<Vec<String>, DiscoveryError> {
@@ -482,7 +552,59 @@ mod tests {
             );
         let paths = LutrisPaths::resolve(&env).unwrap();
         assert_eq!(paths.config_dir, PathBuf::from("/home/u/.config/lutris"));
+        assert_eq!(paths.data_dir, PathBuf::from("/home/u/.local/share/lutris"));
+        assert_eq!(
+            paths.games_dir(),
+            PathBuf::from("/home/u/.config/lutris/games")
+        );
+        assert_eq!(
+            paths.coverart_dir(),
+            PathBuf::from("/home/u/.local/share/lutris/coverart")
+        );
         assert_eq!(paths.db_path, PathBuf::from("/srv/lutris/pga.db"));
+    }
+
+    #[test]
+    fn renommage_change_uniquement_le_nom() {
+        let dir = fixture_dir("renommage");
+        let db = dir.join(DB_FILE_NAME);
+        write_db(
+            &db,
+            "INSERT INTO games (id, name, slug, installed, configpath) VALUES
+                (1, 'Celeste', 'celeste', 1, 'celeste-1'),
+                (2, 'Hollow', 'hollow', 1, 'hollow-1');",
+        );
+        rename_game(&db, 1, "  Celeste 2  ").unwrap();
+        let games = discover(&db).unwrap();
+        assert_eq!(games[0].name, "Celeste 2");
+        // Aucun autre champ ne bouge : ni fichier renommé, ni slug changé.
+        assert_eq!(games[0].slug.as_deref(), Some("celeste"));
+        assert_eq!(games[0].config_path.as_deref(), Some("celeste-1"));
+        assert_eq!(games[1].name, "Hollow");
+
+        // Identifiant absent, nom vide, caractère de contrôle : erreur explicite.
+        assert!(rename_game(&db, 99, "X").is_err());
+        assert!(rename_game(&db, 1, "   ").is_err());
+        assert!(rename_game(&db, 1, "a\nb").is_err());
+        assert_eq!(discover(&db).unwrap()[0].name, "Celeste 2");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn illustrations_personnelles_lues() {
+        let dir = fixture_dir("art");
+        let db = dir.join(DB_FILE_NAME);
+        write_db(
+            &db,
+            "INSERT INTO games (id, name, installed, configpath, has_custom_icon,
+                has_custom_banner, has_custom_coverart_big)
+             VALUES (1, 'A', 1, 'a-1', 1, 0, 1);",
+        );
+        let games = discover(&db).unwrap();
+        assert!(games[0].custom_icon);
+        assert!(!games[0].custom_banner);
+        assert!(games[0].custom_coverart);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
