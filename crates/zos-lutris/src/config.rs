@@ -639,9 +639,7 @@ mod tests {
         let after = set_key(&env, Path::new(path), "game", "args", Some("--windowed")).unwrap();
         assert_eq!(after.get("game", "args"), Some("--windowed"));
         // Le temporaire est bien passé par un renommage : il n'existe plus comme fichier distinct.
-        assert!(env
-            .visible(Path::new(&format!("{path}.tmp")))
-            .is_none());
+        assert!(env.visible(Path::new(&format!("{path}.tmp"))).is_none());
         assert!(env.visible(Path::new(path)).unwrap().contains("--windowed"));
     }
 
