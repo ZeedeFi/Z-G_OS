@@ -4,14 +4,31 @@ on:
     branches: [main]
     paths:
       - 'release/**'
+      - '.github/workflows/release-asset.yml'
 permissions:
   contents: write
 jobs:
   attach:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch archive through the API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = "https://api.github.com/repos/ZeedeFi/Z-G_OS/contents/release/z-os-api-v0.5.2.tar.gz"
+          req = urllib.request.Request(url, headers={
+              "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+              "Accept": "application/vnd.github+json",
+          })
+          data = json.load(urllib.request.urlopen(req))
+          blob = base64.b64decode(data["content"])
+          open("z-os-api-v0.5.2.tar.gz", "wb").write(blob)
+          print("bytes", len(blob))
+          PY
+          sha256sum z-os-api-v0.5.2.tar.gz
       - name: Attach archive to release v0.5.2
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v0.5.2 release/z-os-api-v0.5.2.tar.gz --clobber
+        run: gh release upload v0.5.2 z-os-api-v0.5.2.tar.gz --repo ZeedeFi/Z-G_OS --clobber
