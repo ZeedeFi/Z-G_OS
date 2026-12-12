@@ -1,6 +1,6 @@
 //! Doublures de test : environnement et exécution de commandes simulés. Aucune lecture réelle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -19,6 +19,8 @@ pub struct FakeEnv {
     pub vars: BTreeMap<String, String>,
     /// Fichiers lisibles simulés (chemin -> contenu).
     pub files: BTreeMap<PathBuf, String>,
+    /// Dossiers existants simulés.
+    pub dirs: BTreeSet<PathBuf>,
 }
 
 impl FakeEnv {
@@ -29,6 +31,11 @@ impl FakeEnv {
 
     pub fn with_file(mut self, path: &str, content: &str) -> Self {
         self.files.insert(PathBuf::from(path), content.to_owned());
+        self
+    }
+
+    pub fn with_dir(mut self, path: &str) -> Self {
+        self.dirs.insert(PathBuf::from(path));
         self
     }
 }
@@ -59,6 +66,9 @@ impl Environment for FakeEnv {
             .get(path)
             .cloned()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.dirs.contains(path)
     }
 }
 

@@ -19,6 +19,11 @@ pub trait Environment: Send + Sync {
     fn read_file(&self, _path: &Path) -> io::Result<String> {
         Err(io::Error::from(io::ErrorKind::NotFound))
     }
+    /// Vrai si `path` est un dossier existant. Sert au repli `CONFIG_DIR` de Lutris 0.5.23,
+    /// qui ne prend `$XDG_CONFIG_HOME/lutris` que si ce dossier existe déjà.
+    fn is_dir(&self, _path: &Path) -> bool {
+        false
+    }
 }
 
 /// Implémentation réelle. Lecture seule.
@@ -59,6 +64,10 @@ impl Environment for SystemEnvironment {
 
     fn read_file(&self, path: &Path) -> io::Result<String> {
         fs::read_to_string(path)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
     }
 }
 
