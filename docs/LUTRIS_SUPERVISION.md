@@ -85,7 +85,8 @@ l'ambiguïté, C pour suivre le jeu quand il se détache du processus lancé.
 - Un redémarrage de Z-OS_API perd l'ancre. Aucun processus n'est adopté au démarrage.
 - Un jeu démarré alors qu'aucune instance Lutris ne tournait, mais dont l'ancre apparaît après la fin du processus
   lancé, est signalé `exited` : le repli ne devine pas de PID.
-- L'analyse porte sur la version 0.5.14. La 0.5.23 n'a pas été lue et reste refusée par `UnvalidatedVersion`.
+- L'analyse de ce document porte sur la version 0.5.14. La 0.5.23 est acceptée depuis l'étape 2 et son code de
+  retour est lu (voir la note de la section 1) ; le reste de son comportement de lancement n'a pas été relu.
 - Aucun test réel n'est possible ici : ni Lutris, ni bus de session, ni affichage.
 
 ## 6. Ce qui reste à vérifier sur une vraie machine
