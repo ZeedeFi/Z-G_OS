@@ -11,7 +11,9 @@
 //!    `LUTRIS_GAME_UUID` (posée par Lutris sur la commande du jeu) ;
 //! 3. tant qu'un processus de même uid porte cette ancre, le jeu est `running` ;
 //! 4. l'arrêt envoie le signal à ce groupe et à tous les processus qui portent l'ancre ;
-//! 5. le code de retour est lu dans `<temp>/lutris-<uuid>`, jamais inventé.
+//! 5. le code de retour est lu dans le fichier annoncé par `LUTRIS_RETURN_CODE_FILE`
+//!    (`<temp>/return-code-<uuid>` en 0.5.23), puis, en repli, dans `<temp>/lutris-<uuid>`
+//!    (0.5.14). Jamais inventé.
 //!
 //! Sans ancre (Lutris n'a pas démarré, ou a échoué avant de créer la commande du jeu), le suivi
 //! retombe sur le PID enfant, comme en 0.4.3. Ce repli est documenté, pas masqué.
@@ -26,7 +28,7 @@ use nix::sys::signal::{kill, killpg, Signal};
 use nix::unistd::Pid;
 use zos_games::{LaunchedProcess, ProcessExit};
 
-use crate::procs::{exit_code, ProcTable};
+use crate::procs::{exit_code, ProcTable, RETURN_CODE_ENV};
 
 /// Un cycle sur ce nombre de `try_wait` déclenche une lecture de `/proc`. À 20 ms par
 /// interrogation, cela fait une énumération toutes les 200 ms.
@@ -45,6 +47,8 @@ pub struct LutrisProcess {
     table: ProcTable,
     temp: PathBuf,
     uuid: Option<String>,
+    /// Chemin de code de retour annoncé par le jeu (`LUTRIS_RETURN_CODE_FILE`), s'il est lisible.
+    return_code_file: Option<String>,
     ticks: u32,
     child_exit: Option<ProcessExit>,
     child_exit_at: Option<Instant>,
@@ -73,6 +77,7 @@ impl LutrisProcess {
             table,
             temp,
             uuid: None,
+            return_code_file: None,
             ticks: 0,
             child_exit: None,
             child_exit_at: None,
@@ -92,7 +97,12 @@ impl LutrisProcess {
         let Some(uid) = self.uid else {
             return;
         };
-        self.uuid = self.table.uuid_in_tree(self.pid, uid);
+        if let Some((uuid, return_code_file)) =
+            self.table.anchor_with_env(self.pid, uid, RETURN_CODE_ENV)
+        {
+            self.uuid = Some(uuid);
+            self.return_code_file = return_code_file;
+        }
     }
 
     /// Vrai si au moins un processus porte encore l'ancre.
@@ -163,8 +173,8 @@ impl LaunchedProcess for LutrisProcess {
                     return Ok(None);
                 }
                 // Le jeu est terminé : Lutris a effacé le fichier de code de retour s'il l'a lu.
-                let code =
-                    exit_code(&self.temp, &uuid).or_else(|| self.child_exit.and_then(|e| e.code));
+                let code = exit_code(&self.temp, &uuid, self.return_code_file.as_deref())
+                    .or_else(|| self.child_exit.and_then(|e| e.code));
                 let exit = ProcessExit { code };
                 self.finished = Some(exit);
                 Ok(Some(exit))
@@ -358,6 +368,63 @@ mod tests {
             p.try_wait().unwrap().unwrap().code,
             Some(7),
             "le code vient du fichier écrit par Lutris"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_de_retour_au_nom_de_la_0_5_23() {
+        // Nom par défaut de 0.5.23 : `<temp>/return-code-<uuid>`, sans variable annoncée.
+        let dir = temp("fichier-code-0523");
+        let uuid = format!("code23-{}-{}", std::process::id(), uid());
+        fs::write(dir.join(format!("return-code-{uuid}")), b"9\n").unwrap();
+        let body = format!(
+            "env {}={} sleep 30 &\nsleep 0.3\nexit 0",
+            crate::procs::UUID_ENV,
+            uuid
+        );
+        let exe = script(&dir, "lutris", &body);
+        let mut p =
+            LutrisProcess::spawn(Command::new(&exe), ProcTable::system(), dir.clone()).unwrap();
+        assert!(wait(|| {
+            let _ = p.try_wait().unwrap();
+            p.anchor().is_some()
+        }));
+        p.terminate().unwrap();
+        assert!(wait(|| p.try_wait().unwrap().is_some()));
+        assert_eq!(p.try_wait().unwrap().unwrap().code, Some(9));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_de_retour_au_chemin_annonce() {
+        // `TMPDIR` peut différer : le chemin exact annoncé par le jeu doit gagner.
+        let dir = temp("fichier-code-annonce");
+        let ailleurs = dir.join("ailleurs");
+        fs::create_dir_all(&ailleurs).unwrap();
+        let uuid = format!("annonce-{}-{}", std::process::id(), uid());
+        let annonce = ailleurs.join(format!("return-code-{uuid}"));
+        fs::write(&annonce, b"11\n").unwrap();
+        let body = format!(
+            "env {}={} {}={} sleep 30 &\nsleep 0.3\nexit 0",
+            crate::procs::UUID_ENV,
+            uuid,
+            crate::procs::RETURN_CODE_ENV,
+            annonce.display()
+        );
+        let exe = script(&dir, "lutris", &body);
+        let mut p =
+            LutrisProcess::spawn(Command::new(&exe), ProcTable::system(), dir.clone()).unwrap();
+        assert!(wait(|| {
+            let _ = p.try_wait().unwrap();
+            p.anchor().is_some()
+        }));
+        p.terminate().unwrap();
+        assert!(wait(|| p.try_wait().unwrap().is_some()));
+        assert_eq!(
+            p.try_wait().unwrap().unwrap().code,
+            Some(11),
+            "le code vient du fichier annoncé, hors de notre temp_dir"
         );
         let _ = fs::remove_dir_all(&dir);
     }
