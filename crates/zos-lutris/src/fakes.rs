@@ -21,6 +21,8 @@ pub struct FakeEnv {
     pub files: BTreeMap<PathBuf, String>,
     /// Dossiers existants simulés.
     pub dirs: BTreeSet<PathBuf>,
+    /// Écritures simulées : `Some` = contenu écrit, `None` = fichier supprimé ou déplacé.
+    pub overlay: Mutex<BTreeMap<PathBuf, Option<String>>>,
 }
 
 impl FakeEnv {
@@ -62,6 +64,11 @@ impl Environment for FakeEnv {
         self.vars.get(name).cloned()
     }
     fn read_file(&self, path: &Path) -> io::Result<String> {
+        if let Some(entry) = self.overlay().get(path) {
+            return entry
+                .clone()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound));
+        }
         self.files
             .get(path)
             .cloned()
@@ -69,6 +76,37 @@ impl Environment for FakeEnv {
     }
     fn is_dir(&self, path: &Path) -> bool {
         self.dirs.contains(path)
+    }
+    fn write_file(&self, path: &Path, content: &str) -> io::Result<()> {
+        self.overlay()
+            .insert(path.to_path_buf(), Some(content.to_owned()));
+        Ok(())
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut overlay = self.overlay();
+        let content = match overlay.get(from) {
+            Some(entry) => entry.clone(),
+            None => self.files.get(from).cloned(),
+        };
+        let content = content.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        overlay.insert(from.to_path_buf(), None);
+        overlay.insert(to.to_path_buf(), Some(content));
+        Ok(())
+    }
+}
+
+impl FakeEnv {
+    /// État des écritures simulées, verrouillé : `None` signifie supprimé ou renommé.
+    fn overlay(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, Option<String>>> {
+        self.overlay.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Contenu actuellement visible pour `path`, écritures comprises.
+    pub fn visible(&self, path: &Path) -> Option<String> {
+        match self.overlay().get(path) {
+            Some(entry) => entry.clone(),
+            None => self.files.get(path).cloned(),
+        }
     }
 }
 

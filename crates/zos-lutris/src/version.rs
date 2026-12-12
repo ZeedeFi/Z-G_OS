@@ -1,8 +1,8 @@
 //! Versions de Lutris : extraction de la version amont et liste des versions validées.
 
-/// Versions amont dont le comportement a été vérifié en lisant leur code (Debian 0.5.14).
-/// Toute autre version produit `UnvalidatedVersion`, y compris 0.5.23 (Arch, Fedora) : son code n'a pas été lu.
-pub const VALIDATED_UPSTREAM_VERSIONS: &[&str] = &["0.5.14"];
+/// Versions amont dont le comportement a été vérifié en lisant leur code : Debian 0.5.14 et
+/// Arch/Fedora 0.5.23. Toute autre version produit `UnvalidatedVersion`.
+pub const VALIDATED_UPSTREAM_VERSIONS: &[&str] = &["0.5.14", "0.5.23"];
 
 /// Version amont d'une version de paquet de type Debian ou pacman : `[epoch:]amont-révision`.
 pub fn upstream_from_debian_like(full: &str) -> Option<String> {
@@ -61,9 +61,11 @@ mod tests {
     }
 
     #[test]
-    fn seule_la_0_5_14_est_validee() {
+    fn versions_validees() {
         assert!(is_validated("0.5.14"));
-        assert!(!is_validated("0.5.23"));
+        assert!(is_validated("0.5.23"));
+        assert!(!is_validated("0.5.22"));
         assert!(!is_validated("0.5.14x"));
+        assert!(!is_validated("0.5"));
     }
 }
