@@ -39,26 +39,40 @@ pub struct LutrisPaths {
 }
 
 impl LutrisPaths {
-    /// Résout `pga.db` selon les règles de Lutris : `XDG_DATA_HOME/lutris/pga.db` par défaut,
-    /// surcharge `pga_path` de `lutris.conf`. Aucune dotation par défaut n'est inventée : si `HOME`
-    /// manque, la résolution échoue.
+    /// Résout les chemins comme Lutris 0.5.23 :
+    ///
+    /// - `CONFIG_DIR` = `$XDG_CONFIG_HOME/lutris` **si ce dossier existe déjà**, sinon
+    ///   `$XDG_DATA_HOME/lutris` (repli identique à `paths.py` de Lutris 0.5.23) ;
+    /// - `pga.db` = `$XDG_DATA_HOME/lutris/pga.db`, sauf surcharge `pga_path` de
+    ///   `<CONFIG_DIR>/lutris.conf`.
+    ///
+    /// Aucune dotation par défaut n'est inventée : si `HOME` manque, la résolution échoue. Une
+    /// surcharge `pga_path` relative est refusée : elle dépendrait du répertoire courant.
     pub fn resolve(env: &dyn Environment) -> Option<Self> {
         let data_home = xdg_dir(env, "XDG_DATA_HOME")
             .or_else(|| home_dir(env).map(|h| h.join(".local/share")))?;
-        let config_dir =
+        let config_home =
             xdg_dir(env, "XDG_CONFIG_HOME").or_else(|| home_dir(env).map(|h| h.join(".config")))?;
-        let lutris_config_dir = config_dir.join("lutris");
+        let data_dir = data_home.join("lutris");
+        let user_config_dir = config_home.join("lutris");
+        // Lutris ne prend `~/.config/lutris` que si ce dossier existe déjà ; sinon il bascule sur
+        // le dossier de données. Ne pas appliquer ce repli ferait lire `lutris.conf` et écrire les
+        // fichiers de jeu au mauvais endroit sur une installation neuve.
+        let config_dir = if env.is_dir(&user_config_dir) {
+            user_config_dir
+        } else {
+            data_dir.clone()
+        };
         let configured = env
-            .read_file(&lutris_config_dir.join(CONF_FILE_NAME))
+            .read_file(&config_dir.join(CONF_FILE_NAME))
             .ok()
             .and_then(|content| pga_path_from_conf(&content));
         let db_path = match configured {
             Some(p) if p.is_absolute() => p,
-            // Un chemin relatif est refusé : il dépendrait du répertoire courant.
-            _ => data_home.join("lutris").join(DB_FILE_NAME),
+            _ => data_dir.join(DB_FILE_NAME),
         };
         Some(Self {
-            config_dir: lutris_config_dir,
+            config_dir,
             db_path,
         })
     }
@@ -457,25 +471,73 @@ mod tests {
     }
 
     #[test]
-    fn resolution_du_chemin_par_defaut_et_surcharge() {
+    fn config_dir_utilise_quand_le_dossier_existe() {
+        // `~/.config/lutris` existe déjà : Lutris 0.5.23 le garde, surcharge comprise.
         let env = crate::fakes::FakeEnv::default()
             .with_var("HOME", "/home/u")
+            .with_dir("/home/u/.config/lutris")
             .with_file(
                 "/home/u/.config/lutris/lutris.conf",
                 "[lutris]\npga_path = /srv/lutris/pga.db\n",
             );
         let paths = LutrisPaths::resolve(&env).unwrap();
-        assert_eq!(paths.db_path, PathBuf::from("/srv/lutris/pga.db"));
         assert_eq!(paths.config_dir, PathBuf::from("/home/u/.config/lutris"));
+        assert_eq!(paths.db_path, PathBuf::from("/srv/lutris/pga.db"));
+    }
 
-        // XDG prioritaire, sans surcharge : chemin par défaut.
+    #[test]
+    fn repli_config_vers_data_quand_le_dossier_config_absent() {
+        // Règle de `paths.py` 0.5.23 : sans `~/.config/lutris`, CFG_DIR = `~/.local/share/lutris`.
+        let env = crate::fakes::FakeEnv::default().with_var("HOME", "/home/u");
+        let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(
+            paths.config_dir,
+            PathBuf::from("/home/u/.local/share/lutris")
+        );
+        assert_eq!(
+            paths.db_path,
+            PathBuf::from("/home/u/.local/share/lutris/pga.db")
+        );
+
+        // Un `lutris.conf` posé dans le dossier de données est bien lu : c'est celui de Lutris
+        // dans ce cas, et non celui du dossier `.config`.
+        let env = crate::fakes::FakeEnv::default()
+            .with_var("HOME", "/home/u")
+            .with_file(
+                "/home/u/.local/share/lutris/lutris.conf",
+                "[lutris]\npga_path = /data/lutris.db\n",
+            )
+            .with_file(
+                "/home/u/.config/lutris/lutris.conf",
+                "[lutris]\npga_path = /mauvais/lutris.db\n",
+            );
+        let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(
+            paths.config_dir,
+            PathBuf::from("/home/u/.local/share/lutris")
+        );
+        assert_eq!(paths.db_path, PathBuf::from("/data/lutris.db"));
+    }
+
+    #[test]
+    fn repli_avec_xdg_et_dossier_config_present() {
+        let env = crate::fakes::FakeEnv::default()
+            .with_var("HOME", "/home/u")
+            .with_var("XDG_DATA_HOME", "/data")
+            .with_var("XDG_CONFIG_HOME", "/conf")
+            .with_dir("/conf/lutris");
+        let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(paths.config_dir, PathBuf::from("/conf/lutris"));
+        assert_eq!(paths.db_path, PathBuf::from("/data/lutris/pga.db"));
+
+        // XDG prioritaire, dossier absent : repli sur `$XDG_DATA_HOME/lutris`.
         let env = crate::fakes::FakeEnv::default()
             .with_var("HOME", "/home/u")
             .with_var("XDG_DATA_HOME", "/data")
             .with_var("XDG_CONFIG_HOME", "/conf");
         let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(paths.config_dir, PathBuf::from("/data/lutris"));
         assert_eq!(paths.db_path, PathBuf::from("/data/lutris/pga.db"));
-        assert_eq!(paths.config_dir, PathBuf::from("/conf/lutris"));
 
         // HOME absent : aucune résolution inventée.
         assert_eq!(
@@ -488,9 +550,26 @@ mod tests {
     fn surcharge_relative_ignoree() {
         let env = crate::fakes::FakeEnv::default()
             .with_var("HOME", "/home/u")
+            .with_dir("/home/u/.config/lutris")
             .with_file(
                 "/home/u/.config/lutris/lutris.conf",
                 "[autre]\npga_path = /x.db\n[lutris]\npga_path = relatif.db\n",
+            );
+        let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(
+            paths.db_path,
+            PathBuf::from("/home/u/.local/share/lutris/pga.db")
+        );
+    }
+
+    #[test]
+    fn surcharge_vide_ignoree() {
+        let env = crate::fakes::FakeEnv::default()
+            .with_var("HOME", "/home/u")
+            .with_dir("/home/u/.config/lutris")
+            .with_file(
+                "/home/u/.config/lutris/lutris.conf",
+                "[lutris]\npga_path =\n",
             );
         let paths = LutrisPaths::resolve(&env).unwrap();
         assert_eq!(

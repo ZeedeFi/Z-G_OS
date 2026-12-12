@@ -28,7 +28,10 @@ pub use discovery::{
 pub use env::{Environment, SystemEnvironment};
 pub use launcher::{check_binary, child_environment, parse_game_ref, run_game_uri};
 pub use process::LutrisProcess;
-pub use procs::{exit_code, valid_uuid, ProcInfo, ProcTable, UUID_ENV};
+pub use procs::{
+    exit_code, return_code_paths, valid_uuid, ProcInfo, ProcTable, LEGACY_EXIT_PREFIX,
+    RETURN_CODE_ENV, RETURN_CODE_PREFIX, UUID_ENV,
+};
 pub use runner::{CommandOutput, CommandRunner, RunError, SystemRunner};
 pub use state::{
     DetectionReport, Distro, InstallKind, LutrisInstall, LutrisState, PackageInfo, PackageManager,

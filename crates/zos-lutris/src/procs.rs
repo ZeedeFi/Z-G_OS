@@ -9,7 +9,7 @@
 //!
 //! La racine est un paramètre : les tests utilisent une arborescence synthétique, jamais `/proc`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,8 +17,12 @@ use std::path::{Path, PathBuf};
 pub const UUID_ENV: &str = "LUTRIS_GAME_UUID";
 /// Longueur maximale acceptée pour une ancre.
 const UUID_MAX: usize = 64;
-/// Fichier où Lutris écrit le code de retour du jeu (`command.py:174-186`).
-const EXIT_PREFIX: &str = "lutris-";
+/// Variable posée par Lutris 0.5.23 : chemin absolu du fichier de code de retour du jeu.
+pub const RETURN_CODE_ENV: &str = "LUTRIS_RETURN_CODE_FILE";
+/// Nom réel utilisé par Lutris 0.5.23 : `<temp>/return-code-<uuid>`.
+pub const RETURN_CODE_PREFIX: &str = "return-code-";
+/// Nom utilisé par Lutris 0.5.14 : `<temp>/lutris-<uuid>`. Gardé comme repli documenté.
+pub const LEGACY_EXIT_PREFIX: &str = "lutris-";
 
 /// Valeur d'une ancre. Les caractères hors `[A-Za-z0-9-]` sont refusés : la valeur sert à
 /// construire un nom de fichier temporaire.
@@ -146,9 +150,16 @@ impl ProcTable {
         out
     }
 
-    /// Première ancre trouvée dans la descendance de `root` (par `PPid`). Aucune ancre de
-    /// processus étranger n'est retenue : la descendance est calculée depuis notre enfant.
-    pub fn uuid_in_tree(&self, root: u32, uid: u32) -> Option<String> {
+    /// Valeur d'une variable d'environnement d'un processus. `None` si l'environnement est
+    /// illisible (autre uid, zombie) ou si la variable est absente.
+    pub fn env_var_of(&self, pid: u32, key: &str) -> Option<String> {
+        let path = self.root.join(pid.to_string()).join("environ");
+        read_environ(&path)?.get(key).cloned()
+    }
+
+    /// Premier processus porteur d'une ancre dans la descendance de `root` (par `PPid`), avec ses
+    /// informations. Aucun processus étranger n'est retenu : la descendance part de notre enfant.
+    pub fn anchor_info(&self, root: u32, uid: u32) -> Option<ProcInfo> {
         let procs = self.processes();
         let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for info in &procs {
@@ -157,16 +168,15 @@ impl ProcTable {
             }
         }
         let mut seen: BTreeSet<u32> = BTreeSet::new();
-        let mut queue = vec![root];
-        while let Some(pid) = queue.pop() {
+        // File d'attente : parcours du plus proche au plus lointain, ordre stable par pid.
+        let mut queue = VecDeque::from([root]);
+        while let Some(pid) = queue.pop_front() {
             if !seen.insert(pid) {
                 continue;
             }
             if let Some(info) = procs.iter().find(|i| i.pid == pid) {
-                if info.uid == uid {
-                    if let Some(uuid) = &info.uuid {
-                        return Some(uuid.clone());
-                    }
+                if info.uid == uid && info.uuid.is_some() {
+                    return Some(info.clone());
                 }
             }
             if let Some(next) = children.get(&pid) {
@@ -176,25 +186,93 @@ impl ProcTable {
         None
     }
 
+    /// Première ancre trouvée dans la descendance de `root`.
+    pub fn uuid_in_tree(&self, root: u32, uid: u32) -> Option<String> {
+        self.anchor_info(root, uid).and_then(|info| info.uuid)
+    }
+
+    /// Première ancre de la descendance, avec la valeur d'une variable d'environnement lue sur le
+    /// même processus. Sert à récupérer `LUTRIS_RETURN_CODE_FILE` sans dépendre de `TMPDIR`.
+    pub fn anchor_with_env(
+        &self,
+        root: u32,
+        uid: u32,
+        key: &str,
+    ) -> Option<(String, Option<String>)> {
+        let info = self.anchor_info(root, uid)?;
+        let uuid = info.uuid?;
+        let value = self.env_var_of(info.pid, key);
+        Some((uuid, value))
+    }
+
     /// `Some(pid)` si au moins un processus du même uid porte encore l'ancre.
     pub fn first_with_uuid(&self, uuid: &str, uid: u32) -> Option<u32> {
         self.pids_with_uuid(uuid, uid).into_iter().next()
     }
 }
 
-/// Code de retour écrit par Lutris dans `<temp>/lutris-<uuid>`.
+/// Chemins candidats du fichier de code de retour, dans l'ordre d'essai.
 ///
-/// `None` si le fichier est absent (Lutris l'efface après lecture), illisible ou non numérique :
-/// le code n'est jamais inventé.
-pub fn exit_code(temp_dir: &Path, uuid: &str) -> Option<i32> {
-    let uuid = valid_uuid(uuid)?;
-    let text = fs::read_to_string(temp_dir.join(format!("{EXIT_PREFIX}{uuid}"))).ok()?;
-    text.trim().parse::<i32>().ok()
+/// 1. le chemin exact annoncé par le jeu dans `LUTRIS_RETURN_CODE_FILE` (0.5.23). Il est accepté
+///    seulement s'il est absolu, sans `..`, et si son nom est exactement `return-code-<uuid>` ;
+///    `TMPDIR` peut ainsi différer entre notre processus et le jeu ;
+/// 2. `<temp>/return-code-<uuid>` (nom par défaut de 0.5.23) ;
+/// 3. `<temp>/lutris-<uuid>` (nom de 0.5.14, repli documenté).
+///
+/// Une liste vide signifie que l'ancre est invalide : aucun chemin n'est inventé.
+pub fn return_code_paths(temp_dir: &Path, uuid: &str, from_env: Option<&str>) -> Vec<PathBuf> {
+    let Some(uuid) = valid_uuid(uuid) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(path) = from_env.and_then(|raw| announced_return_code_path(raw, uuid)) {
+        out.push(path);
+    }
+    for name in [
+        format!("{RETURN_CODE_PREFIX}{uuid}"),
+        format!("{LEGACY_EXIT_PREFIX}{uuid}"),
+    ] {
+        let path = temp_dir.join(name);
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
 }
 
-/// Chemin du fichier de code de retour, pour la documentation et les tests.
-pub fn exit_code_path(temp_dir: &Path, uuid: &str) -> Option<PathBuf> {
-    valid_uuid(uuid).map(|u| temp_dir.join(format!("{EXIT_PREFIX}{u}")))
+/// Contrôle du chemin annoncé par `LUTRIS_RETURN_CODE_FILE`. Refusé si relatif, s'il contient `..`,
+/// ou si son nom ne correspond pas à l'ancre : le fichier lu reste celui de ce jeu.
+fn announced_return_code_path(raw: &str, uuid: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return None;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    if name != format!("{RETURN_CODE_PREFIX}{uuid}") {
+        return None;
+    }
+    Some(path)
+}
+
+/// Code de retour écrit par Lutris.
+///
+/// `None` si aucun fichier candidat n'existe (Lutris l'efface après lecture), s'il est illisible ou
+/// non numérique : le code n'est jamais inventé.
+pub fn exit_code(temp_dir: &Path, uuid: &str, from_env: Option<&str>) -> Option<i32> {
+    for path in return_code_paths(temp_dir, uuid, from_env) {
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(code) = text.trim().parse::<i32>() {
+                return Some(code);
+            }
+        }
+    }
+    None
 }
 
 fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
@@ -398,14 +476,108 @@ mod tests {
     #[test]
     fn code_de_retour_lu_ou_absent() {
         let root = temp("code");
-        let path = exit_code_path(&root, "uuid-jeu").unwrap();
-        assert_eq!(exit_code(&root, "uuid-jeu"), None, "fichier absent");
-        fs::write(&path, b"3\n").unwrap();
-        assert_eq!(exit_code(&root, "uuid-jeu"), Some(3));
-        fs::write(&path, b"pas un nombre").unwrap();
-        assert_eq!(exit_code(&root, "uuid-jeu"), None);
-        assert_eq!(exit_code(&root, "../x"), None);
-        assert!(exit_code_path(&root, "../x").is_none());
+        assert_eq!(exit_code(&root, "uuid-jeu", None), None, "fichier absent");
+
+        // Nom par défaut de 0.5.23.
+        let current = root.join(format!("{RETURN_CODE_PREFIX}uuid-jeu"));
+        fs::write(&current, b"3\n").unwrap();
+        assert_eq!(
+            return_code_paths(&root, "uuid-jeu", None)[0],
+            current,
+            "return-code-<uuid> essayé en premier"
+        );
+        assert_eq!(exit_code(&root, "uuid-jeu", None), Some(3));
+
+        // Ancien nom de 0.5.14, utilisé quand le nouveau fichier manque.
+        fs::remove_file(&current).unwrap();
+        fs::write(root.join(format!("{LEGACY_EXIT_PREFIX}uuid-jeu")), b"4\n").unwrap();
+        assert_eq!(exit_code(&root, "uuid-jeu", None), Some(4));
+
+        // Contenu non numérique : rien n'est inventé, on passe au candidat suivant.
+        fs::write(&current, b"pas un nombre").unwrap();
+        assert_eq!(exit_code(&root, "uuid-jeu", None), Some(4));
+        fs::write(root.join(format!("{LEGACY_EXIT_PREFIX}uuid-jeu")), b"x").unwrap();
+        assert_eq!(exit_code(&root, "uuid-jeu", None), None);
+
+        // Ancre invalide : aucun chemin construit, donc aucune lecture.
+        assert!(return_code_paths(&root, "../x", None).is_empty());
+        assert_eq!(exit_code(&root, "../x", None), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn chemin_annonce_par_le_jeu_prioritaire() {
+        let root = temp("code-annonce");
+        let elsewhere = root.join("autre-tmp");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let announced = elsewhere.join(format!("{RETURN_CODE_PREFIX}uuid-jeu"));
+        fs::write(&announced, b"7\n").unwrap();
+        // Un fichier dans notre propre `temp_dir` ne doit pas gagner.
+        fs::write(root.join(format!("{RETURN_CODE_PREFIX}uuid-jeu")), b"1\n").unwrap();
+
+        let paths = return_code_paths(&root, "uuid-jeu", announced.to_str());
+        assert_eq!(paths[0], announced);
+        assert_eq!(exit_code(&root, "uuid-jeu", announced.to_str()), Some(7));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn chemin_annonce_dangereux_ignore() {
+        let root = temp("code-refuse");
+        fs::write(root.join(format!("{RETURN_CODE_PREFIX}uuid-jeu")), b"5\n").unwrap();
+        for raw in [
+            "relatif/return-code-uuid-jeu",
+            "/tmp/../etc/return-code-uuid-jeu",
+            "/tmp/return-code-autre-uuid",
+            "/tmp/return-code-uuid-jeu/..",
+            "",
+        ] {
+            let paths = return_code_paths(&root, "uuid-jeu", Some(raw));
+            assert!(
+                paths.iter().all(|p| !p.to_string_lossy().contains("..")),
+                "{raw:?} refusé"
+            );
+            assert_eq!(paths[0], root.join(format!("{RETURN_CODE_PREFIX}uuid-jeu")));
+            assert_eq!(exit_code(&root, "uuid-jeu", Some(raw)), Some(5));
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn variable_de_code_de_retour_lue_sur_le_processus_ancre() {
+        let root = temp("code-env");
+        let announced = format!("/run/lutris/{RETURN_CODE_PREFIX}uuid-jeu");
+        write_proc(&root, 10, 1, 1000, &["/usr/bin/lutris"], &[]);
+        write_proc(
+            &root,
+            11,
+            10,
+            1000,
+            &["/usr/bin/wine"],
+            &[
+                (UUID_ENV, "uuid-jeu"),
+                (RETURN_CODE_ENV, announced.as_str()),
+            ],
+        );
+        write_proc(
+            &root,
+            12,
+            10,
+            1000,
+            &["/usr/bin/autre"],
+            &[(UUID_ENV, "uuid-autre")],
+        );
+        let table = ProcTable::at(&root);
+        assert_eq!(
+            table.anchor_with_env(10, 1000, RETURN_CODE_ENV),
+            Some(("uuid-jeu".to_owned(), Some(announced.clone())))
+        );
+        assert_eq!(table.env_var_of(10, RETURN_CODE_ENV), None);
+        assert_eq!(
+            table.anchor_with_env(12, 1000, RETURN_CODE_ENV),
+            Some(("uuid-autre".to_owned(), None))
+        );
+        assert_eq!(table.anchor_with_env(99, 1000, RETURN_CODE_ENV), None);
         let _ = fs::remove_dir_all(&root);
     }
 

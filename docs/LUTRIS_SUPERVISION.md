@@ -27,6 +27,11 @@ Les numéros de ligne cités sont ceux de cette étiquette.
 **Lu dans le code :** aucun `setsid`, aucun `start_new_session`, aucun double fork. Le wrapper reste dans le
 groupe de processus de Lutris. Lutris ne se détache donc pas volontairement de l'arbre de processus.
 
+> **Note 0.5.23** : la version 0.5.23 écrit le code de retour dans le fichier annoncé par la variable
+> `LUTRIS_RETURN_CODE_FILE` (`$TMPDIR/return-code-<uuid>`). Depuis l'étape 1 de l'audit, Z-OS_API lit
+> ce chemin en priorité, puis `<temp>/return-code-<uuid>`, puis `/tmp/lutris-<uuid>` (repli 0.5.14).
+> Le reste de ce document décrit la 0.5.14 et n'est pas modifié.
+
 ## 2. Le cas qui casse une supervision par PID direct
 
 L'application est une application Gtk à instance unique : elle s'enregistre sur le bus de session sous

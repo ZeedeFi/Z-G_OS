@@ -580,10 +580,14 @@ mod games_tests {
             PathBuf::from("/usr/bin/lutris"),
             PathBuf::from("/usr/bin/lutris"),
         );
-        env = env.with_var("HOME", "/home/u").with_file(
-            "/home/u/.config/lutris/lutris.conf",
-            &format!("[lutris]\npga_path = {}\n", dir.join("pga.db").display()),
-        );
+        // Le dossier doit exister : Lutris 0.5.23 ne lit `~/.config/lutris` que dans ce cas.
+        env = env
+            .with_var("HOME", "/home/u")
+            .with_dir("/home/u/.config/lutris")
+            .with_file(
+                "/home/u/.config/lutris/lutris.conf",
+                &format!("[lutris]\npga_path = {}\n", dir.join("pga.db").display()),
+            );
         Arc::new(LutrisDetector::new(Box::new(env), Box::new(runner)))
     }
 
@@ -789,10 +793,14 @@ mod launch_tests {
             ..FakeEnv::default()
         };
         env.executables.insert(exe.clone(), exe.clone());
-        env = env.with_var("HOME", "/home/u").with_file(
-            "/home/u/.config/lutris/lutris.conf",
-            &format!("[lutris]\npga_path = {}\n", db.display()),
-        );
+        // Le dossier doit exister : Lutris 0.5.23 ne lit `~/.config/lutris` que dans ce cas.
+        env = env
+            .with_var("HOME", "/home/u")
+            .with_dir("/home/u/.config/lutris")
+            .with_file(
+                "/home/u/.config/lutris/lutris.conf",
+                &format!("[lutris]\npga_path = {}\n", db.display()),
+            );
         let runner = FakeRunner::new().respond(
             "pacman -Qo",
             0,
