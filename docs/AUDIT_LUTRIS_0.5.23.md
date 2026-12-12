@@ -106,22 +106,23 @@ fournisseurs, soit par un appel à l'interface Lutris. Le choix est une décisio
 | Lecture `pga.db` en `SQLITE_OPEN_READ_ONLY` | fait | `discovery.rs` |
 | Refus si une instance Lutris tourne | fait | `zos-modules/src/lutris.rs` |
 | Suivi du jeu par ancre `LUTRIS_GAME_UUID` | fait, testé avec des scripts factices | `process.rs` |
-| Résolution des chemins Lutris | **incomplète** : repli `config` → `data` absent | `discovery.rs` |
-| Code de retour | **incomplet** : lisait `/tmp/lutris-<uuid>` seulement | `procs.rs` |
-| Liste des versions validées | `0.5.14` seulement → 0.5.23 refusée | `version.rs` |
-| Lecture des fichiers YAML de jeu | absent | — |
-| Écriture d'une clé YAML | absent | — |
-| Renommage d'un jeu | absent | — |
+| Résolution des chemins Lutris | fait : `config` → `data` et `pga_path` | `discovery.rs` |
+| Code de retour | fait : chemin annoncé, puis `return-code-<uuid>`, puis `lutris-<uuid>` | `procs.rs` |
+| Liste des versions validées | fait : `0.5.14` et `0.5.23` | `version.rs` |
+| Lecture des fichiers YAML de jeu | fait : sections et scalaires | `config.rs` |
+| Écriture d'une clé YAML | fait : atomique, refuse si Lutris tourne | `config.rs` |
+| Renommage d'un jeu | fait : `UPDATE games SET name` | `discovery.rs` |
+| Illustrations et métadonnées | partiel : drapeaux `has_custom_*` lus, images non résolues | `discovery.rs` |
+| Commandes d'installation / désinstallation | fait : argumentaire préparé, jamais exécuté | `packages.rs` |
 | Lancement | fait | `zos-modules/src/lutris.rs` |
 | Désinstallation | `NotImplemented` | `zos-modules/src/lutris.rs` |
-| Illustrations et métadonnées | absent | — |
 
 Base de référence : v0.5.2, 280 tests, `fmt` et `clippy -D warnings` verts.
 
 ## 4. Écarts et risques, classés
 
-1. **Version refusée** — `VALIDATED_UPSTREAM_VERSIONS = ["0.5.14"]` : 0.5.23 donne
-   `UnvalidatedVersion`. Bloquant pour l'objectif. *Lu.* Correction : étape 2.
+1. **Version refusée** — `VALIDATED_UPSTREAM_VERSIONS = ["0.5.14"]` : 0.5.23 donnait
+   `UnvalidatedVersion`. *Lu.* Corrigé : `0.5.23` est acceptée.
 2. **Repli des chemins absent** — décrit en 2.1. *Lu.* Corrigé à l'étape 1.
 3. **Code de retour au mauvais chemin** — 0.5.23 écrit `$TMPDIR/return-code-<uuid>`. Lire
    `/tmp/lutris-<uuid>` rate le code et retombe sur le code du lanceur, qui n'est pas celui du jeu.
@@ -210,18 +211,28 @@ Arrêt d'un jeu : signal au groupe de processus et à tous les processus portant
 | Étape | Contenu | Critère de validation |
 |---|---|---|
 | 0 | Enregistrer cet audit | fichier présent, aucune donnée supprimée |
-| 1 | Chemins conformes à 0.5.23 et code de retour via `LUTRIS_RETURN_CODE_FILE` | tests unitaires verts, `fmt`, `clippy` |
-| 2 | Accepter 0.5.23 dans `version.rs` | détection 0.5.23 `Available` |
+| 1 | Chemins conformes à 0.5.23 et code de retour via `LUTRIS_RETURN_CODE_FILE` | **fait** : tests unitaires verts, `fmt`, `clippy` |
+| 2 | Accepter 0.5.23 dans `version.rs` | **fait** : détection 0.5.23 `Available` (Arch et Fedora) |
 | 3 | Trancher les doublons `title` / `stats` pour `backend = "lutris"` | aucune donnée Lutris copiée |
-| 4 | Lecture d'un fichier YAML de jeu | trois sections lues, clés inconnues conservées |
+| 4 | Lecture d'un fichier YAML de jeu | **fait** : sections et scalaires, contenu conservé |
 | 5 | Catalogue des clés par onglet | table de clés, source citée |
-| 6 | Écriture d'une seule clé | fichier voisin identique, une clé changée |
-| 7 | Refus d'écriture si Lutris tourne | test avec un faux processus |
-| 8 | Renommage (`games.name`) | base inchangée ailleurs, `slug` et `configpath` stables |
-| 9 | Illustrations et métadonnées | image récupérée ou erreur explicite |
+| 6 | Écriture d'une seule clé | **fait** : temporaire, relecture, `rename` |
+| 7 | Refus d'écriture si Lutris tourne | **fait** : `config::refuse_if_lutris_runs` |
+| 8 | Renommage (`games.name`) | **fait** : base inchangée ailleurs, `slug` et `configpath` stables |
+| 9 | Illustrations et métadonnées | partiel : drapeaux lus, résolution des images à faire |
 | 10 | Opérations ACS et manette / clavier virtuel | chaque opération a un identifiant |
 | 11 | Validation sur installation réelle | relevé des écarts, correction |
 
 ## 10. Prochaine étape
 
-Étape 2 : accepter `0.5.23` dans `version.rs`, avec le même niveau de preuve (lecture du code 0.5.23).
+Étapes 1, 2, 4, 6, 7 et 8 : faites dans `zos-lutris` (voir le tableau de la section 9).
+
+Reste à faire, dans cet ordre :
+
+1. étape 10 : exposer les opérations ACS (Game Info, Game Options, Runner Options, System Options,
+   Advanced, renommage, illustrations) et leur table de clés ;
+2. étape 3 : trancher les doublons `title` / `stats` côté `zos-games` ;
+3. étape 9 : résoudre les chemins réels des illustrations (dossier `coverart`) ;
+4. étape 11 : relever les clés réelles sur une installation 0.5.23 et corriger les écarts.
+
+Limite inchangée : aucun test sur un Lutris réel n'est possible dans cet environnement.
