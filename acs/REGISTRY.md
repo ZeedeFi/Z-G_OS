@@ -1,0 +1,105 @@
+# Registre ACS — Version 9
+
+Source unique : `acs/registry.tsv`. Ce document et `crates/zos-acs/src/registry.rs` sont générés par `acs/gen_registry.py`. Règles : 8 caractères A-Z et 0-9, signification fixe, jamais réutilisés après retrait.
+
+## Opérations
+
+| Nom | Identifiant | Niveau | Description |
+|---|---|---|---|
+| OP_PING | H996SCUJ | Public | Test de vie |
+| OP_SYSTEM_SNAPSHOT | KT736EDM | Public | Dernier instantané CPU, mémoire, uptime (sans attente) |
+| OP_HANDSHAKE_HELLO | PVC4LRBB | Transport | Premier message du handshake (identifiant de clé, clé publique, nonce) |
+| OP_HANDSHAKE_AUTH | A6PH959Z | Transport | Second message du handshake (MAC client) |
+| OP_PROCESS_LIST | KGE9DTQF | User | Processus les plus gourmands en mémoire |
+| OP_STORAGE_LIST | HVW0N58L | Public | Systèmes de fichiers réels montés (lecture seule) |
+| OP_GAME_ADD | G53MGCU2 | User | Ajouter un jeu à la bibliothèque |
+| OP_GAME_REMOVE | SD6G386X | User | Retirer un jeu non installé de la bibliothèque |
+| OP_GAME_GET | QPWXHIUL | User | Obtenir les informations et l'emplacement d'un jeu |
+| OP_GAME_LIST | XVBD81FZ | User | Lister les jeux de la bibliothèque |
+| OP_GAME_PREPARE | L1UPXEVT | User | Préparer l'installation d'un jeu |
+| OP_GAME_VERIFY | HDHTFYJQ | User | Vérifier l'installation d'un jeu et synchroniser son état |
+| OP_GAME_UNINSTALL | Y4DZW42U | User | Désinstaller un jeu |
+| OP_LUTRIS_STATUS | K2NTOPOF | User | État de détection de l'installation Lutris (paquet système, version, distribution) |
+| OP_LUTRIS_GAMES | CBOPEEZ8 | User | Lister les jeux Lutris lus dans pga.db (lecture seule) |
+| OP_GAME_LAUNCH | ZOEUDAAD | User | Lancer un jeu installé et superviser son processus |
+| OP_GAME_RUN_STATUS | ODOERVGX | User | État du processus d'un jeu (sans attente) |
+| OP_GAME_STOP | Y5QNKXC2 | User | Arrêt propre du processus d'un jeu |
+| OP_GAME_STATS | FR9RHYL6 | User | Lire les statistiques durables d'un jeu |
+
+## Champs
+
+| Nom | Identifiant | Description |
+|---|---|---|
+| F_VERSION | T1NYFR0Y | Version du protocole (enveloppe) |
+| F_OP | ZBSJNPVA | Identifiant d'opération (requête) |
+| F_REQUEST_ID | FM6EPY2G | Identifiant de requête (1 à 64 caractères imprimables) |
+| F_SEQUENCE | U2TSJNDK | Numéro de séquence (anti-rejeu applicatif) |
+| F_TIMESTAMP | WSIKXH6D | Horodatage Unix en secondes |
+| F_PAYLOAD | M8H3WN1A | Charge utile de la requête |
+| F_CODE | O61LIB76 | Code de résultat (réponse) |
+| F_ERROR | ACK23R9V | Message d'erreur |
+| F_DATA | Z9RNKVNI | Données de la réponse |
+| F_CPU | NQEUT83C | Charge CPU globale (%) |
+| F_MEM_TOTAL | OBPR0MUM | Mémoire totale (octets) |
+| F_MEM_USED | HEFAS2ZL | Mémoire utilisée (octets) |
+| F_UPTIME | CZCOSK5I | Durée de fonctionnement (secondes) |
+| F_PUBKEY | E64HTOE8 | Clé publique X25519 (base64, 32 octets) |
+| F_NONCE | OM9I97OI | Nonce de handshake (base64, 32 octets) |
+| F_MAC | G6SYCUJY | Empreinte HMAC-SHA256 (base64, 32 octets) |
+| F_LIMIT | PB6TPL4T | Nombre maximal d'éléments (1 à 200) |
+| F_PROCESSES | FK5ZRCG0 | Liste de processus |
+| F_PID | KR412OAW | Identifiant de processus |
+| F_NAME | EKKHLZMI | Nom (processus) |
+| F_MEMORY | CZPSS52L | Mémoire d'un processus (octets) |
+| F_DISKS | D8K6JQPB | Liste de systèmes de fichiers |
+| F_MOUNT | FZYIV0DC | Point de montage |
+| F_TOTAL | Z1LT6X5E | Capacité totale (octets) |
+| F_AVAILABLE | BDE9X3XX | Espace disponible (octets) |
+| F_KEYID | YLNF6PHO | Identifiant de la clé PSK utilisée (HELLO) |
+| F_GAME_ID | GKG80YIL | Identifiant de jeu (minuscules, chiffres, tirets) |
+| F_TITLE | Y1GICSCY | Titre du jeu |
+| F_BACKEND | HDOH0FHP | Nom du backend de gestion (native, lutris) |
+| F_BACKEND_REF | P5PYXTRS | Référence propre au backend (ex. slug Lutris) |
+| F_STATE | SJ2L9VXM | État du jeu (registered, prepared, installed, failed) |
+| F_LOCATION | QKMX4VCC | Emplacement de stockage du jeu, si connu |
+| F_GAMES | R016N32N | Liste de jeux |
+| F_INSTALLED | SY8CDWL9 | Résultat de vérification d'installation (booléen) |
+| F_LUTRIS_STATE | SXSUD9QF | État de détection Lutris (NotInstalled, Available, etc.) |
+| F_INSTALL_KIND | EDFRR879 | Type d'installation détecté (SystemPackage, Flatpak, Snap, Unowned, etc.) |
+| F_DISTRIBUTION | UDNI3YY8 | Distribution détectée (debian, ubuntu, arch, fedora, ou inconnue) |
+| F_PACKAGE_MANAGER | K7BQT81C | Gestionnaire de paquets (dpkg, pacman, rpm) |
+| F_PACKAGE_NAME | UPMYS0FH | Nom exact du paquet propriétaire de l'exécutable |
+| F_PACKAGE_VERSION | EU9AYK68 | Version complète du paquet, révision comprise |
+| F_UPSTREAM_VERSION | EQSQGISM | Version amont de l'application, sans révision de paquet |
+| F_BINARY_PATH | QOKURWE5 | Chemin réel de l'exécutable |
+| F_LUTRIS_ID | JJAKU57J | Identifiant de la ligne games.id de Lutris |
+| F_RUNNER | D9GJ8TXN | Runner Lutris du jeu (wine, linux, etc.) |
+| F_CONFIG_PATH | TXTD4HTT | Identifiant de configuration Lutris (fichier games/<configpath>.yml) |
+| F_RUN_STATE | MBL7W0JQ | État du processus (not_running, running, stopping, exited, failed) |
+| F_STARTED_AT | TSST9GVG | Date de lancement du processus (secondes Unix) |
+| F_EXIT_CODE | D47ROUWF | Code de sortie du processus |
+| F_PLAYTIME_SECS | WRS4EEC3 | Temps de jeu cumulé (secondes) |
+| F_SESSIONS | CQL6EGX8 | Nombre de sessions comptabilisées |
+| F_LAST_LAUNCH_AT | P7DZ702W | Date du dernier lancement (secondes Unix) |
+| F_LAST_END_AT | B0QV07DU | Date de la dernière fin de session (secondes Unix) |
+
+## Codes de réponse
+
+| Nom | Identifiant | Description |
+|---|---|---|
+| C_OK | NE89Y4F1 | Succès |
+| C_BAD_REQUEST | DIQBM6O6 | Requête mal formée, paramètre invalide ou champ inconnu |
+| C_UNKNOWN_OP | BCWU35AR | Opération inconnue |
+| C_VERSION_UNSUPPORTED | N16NFEOO | Version de protocole non prise en charge |
+| C_REPLAY | A9V8KSF4 | Séquence déjà utilisée ou trop ancienne |
+| C_UNAUTHORIZED | OEUEB7JU | Niveau d'accès insuffisant |
+| C_INTERNAL | UFVOJUJH | Erreur interne |
+| C_TIMESTAMP | G0DBBIE1 | Horodatage hors de la fenêtre tolérée (±30 s) |
+| C_AUTH_FAILED | FEOYJTS5 | Échec d'authentification du handshake |
+| C_BUSY | GSP4F532 | Serveur saturé : nombre maximal de connexions atteint |
+| C_NOT_FOUND | UCNRSZJT | Élément introuvable |
+| C_CONFLICT | N9539R2D | Élément déjà existant |
+| C_INVALID_STATE | Q1HAD2Y3 | Opération impossible dans l'état actuel du jeu |
+| C_BACKEND_ERROR | HSWRMK7L | Erreur du backend de gestion (indisponible, non implémenté ou échec) |
+
+Identifiants retirés : aucun à ce jour.

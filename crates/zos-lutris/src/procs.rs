@@ -1,0 +1,465 @@
+//! Observation des processus par lecture de `/proc`. **Lecture seule** : aucun fichier de `/proc`
+//! n'est écrit, aucun signal n'est envoyé, aucun processus n'est adopté.
+//!
+//! Deux usages :
+//! - détecter une instance Lutris déjà lancée (elle transmettrait notre commande par le bus de
+//!   session, et le jeu deviendrait invisible pour Z-OS_API) ;
+//! - retrouver le vrai processus du jeu par son ancre `LUTRIS_GAME_UUID`, posée par Lutris sur la
+//!   commande du jeu (`command.py:121-131`, v0.5.14).
+//!
+//! La racine est un paramètre : les tests utilisent une arborescence synthétique, jamais `/proc`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Variable posée par Lutris sur la commande du jeu. Tous les descendants en héritent.
+pub const UUID_ENV: &str = "LUTRIS_GAME_UUID";
+/// Longueur maximale acceptée pour une ancre.
+const UUID_MAX: usize = 64;
+/// Fichier où Lutris écrit le code de retour du jeu (`command.py:174-186`).
+const EXIT_PREFIX: &str = "lutris-";
+
+/// Valeur d'une ancre. Les caractères hors `[A-Za-z0-9-]` sont refusés : la valeur sert à
+/// construire un nom de fichier temporaire.
+pub fn valid_uuid(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.len() > UUID_MAX {
+        return None;
+    }
+    if !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    Some(raw)
+}
+
+/// Un processus tel que `/proc` le montre. Les processus disparus pendant la lecture sont ignorés.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub uid: u32,
+    pub parent: Option<u32>,
+    pub cmdline: Vec<String>,
+    /// Ancre `LUTRIS_GAME_UUID`, si elle est lisible et bien formée.
+    pub uuid: Option<String>,
+}
+
+/// Accès à une arborescence de style `/proc`.
+#[derive(Debug, Clone)]
+pub struct ProcTable {
+    root: PathBuf,
+}
+
+impl ProcTable {
+    /// Table réelle. Le chemin `/proc` est fixe : il n'est jamais fourni par un appelant.
+    pub fn system() -> Self {
+        Self {
+            root: PathBuf::from("/proc"),
+        }
+    }
+
+    /// Table sur une racine donnée, pour les tests (arborescence synthétique).
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Numéros de processus présents, triés. Les entrées non numériques sont ignorées.
+    pub fn pids(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            if let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+            {
+                out.push(pid);
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Informations d'un processus. `None` s'il a disparu ou si son état est illisible.
+    pub fn info(&self, pid: u32) -> Option<ProcInfo> {
+        let dir = self.root.join(pid.to_string());
+        let status = fs::read_to_string(dir.join("status")).ok()?;
+        let uid: u32 = status_field(&status, "Uid:")
+            .and_then(|v| v.split_whitespace().next().map(str::to_owned))?
+            .parse()
+            .ok()?;
+        let parent = status_field(&status, "PPid:").and_then(|v| v.trim().parse().ok());
+        let cmdline = read_args(&dir.join("cmdline"));
+        let uuid = read_environ(&dir.join("environ"))
+            .and_then(|env| env.get(UUID_ENV).cloned())
+            .and_then(|v| valid_uuid(&v).map(str::to_owned));
+        Some(ProcInfo {
+            pid,
+            uid,
+            parent,
+            cmdline,
+            uuid,
+        })
+    }
+
+    /// Tous les processus lisibles, triés par numéro.
+    pub fn processes(&self) -> Vec<ProcInfo> {
+        self.pids()
+            .into_iter()
+            .filter_map(|pid| self.info(pid))
+            .collect()
+    }
+
+    /// Identifiant du propriétaire d'un processus.
+    pub fn uid_of(&self, pid: u32) -> Option<u32> {
+        self.info(pid).map(|i| i.uid)
+    }
+
+    /// Processus du même uid qui exécutent `binary` (déjà résolu). Sert à refuser un lancement
+    /// quand une instance Lutris tourne déjà.
+    pub fn instances(&self, binary: &Path, uid: u32, exclude: &[u32]) -> Vec<u32> {
+        let mut out = Vec::new();
+        for info in self.processes() {
+            if info.uid != uid || exclude.contains(&info.pid) {
+                continue;
+            }
+            if runs_binary(&info.cmdline, binary) {
+                out.push(info.pid);
+            }
+        }
+        out
+    }
+
+    /// Processus du même uid qui portent exactement cette ancre.
+    pub fn pids_with_uuid(&self, uuid: &str, uid: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        for info in self.processes() {
+            if info.uid == uid && info.uuid.as_deref() == Some(uuid) {
+                out.push(info.pid);
+            }
+        }
+        out
+    }
+
+    /// Première ancre trouvée dans la descendance de `root` (par `PPid`). Aucune ancre de
+    /// processus étranger n'est retenue : la descendance est calculée depuis notre enfant.
+    pub fn uuid_in_tree(&self, root: u32, uid: u32) -> Option<String> {
+        let procs = self.processes();
+        let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for info in &procs {
+            if let Some(parent) = info.parent {
+                children.entry(parent).or_default().push(info.pid);
+            }
+        }
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut queue = vec![root];
+        while let Some(pid) = queue.pop() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            if let Some(info) = procs.iter().find(|i| i.pid == pid) {
+                if info.uid == uid {
+                    if let Some(uuid) = &info.uuid {
+                        return Some(uuid.clone());
+                    }
+                }
+            }
+            if let Some(next) = children.get(&pid) {
+                queue.extend(next.iter().copied());
+            }
+        }
+        None
+    }
+
+    /// `Some(pid)` si au moins un processus du même uid porte encore l'ancre.
+    pub fn first_with_uuid(&self, uuid: &str, uid: u32) -> Option<u32> {
+        self.pids_with_uuid(uuid, uid).into_iter().next()
+    }
+}
+
+/// Code de retour écrit par Lutris dans `<temp>/lutris-<uuid>`.
+///
+/// `None` si le fichier est absent (Lutris l'efface après lecture), illisible ou non numérique :
+/// le code n'est jamais inventé.
+pub fn exit_code(temp_dir: &Path, uuid: &str) -> Option<i32> {
+    let uuid = valid_uuid(uuid)?;
+    let text = fs::read_to_string(temp_dir.join(format!("{EXIT_PREFIX}{uuid}"))).ok()?;
+    text.trim().parse::<i32>().ok()
+}
+
+/// Chemin du fichier de code de retour, pour la documentation et les tests.
+pub fn exit_code_path(temp_dir: &Path, uuid: &str) -> Option<PathBuf> {
+    valid_uuid(uuid).map(|u| temp_dir.join(format!("{EXIT_PREFIX}{u}")))
+}
+
+fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(key).map(str::trim))
+}
+
+fn read_args(path: &Path) -> Vec<String> {
+    match fs::read(path) {
+        Ok(raw) => raw
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn read_environ(path: &Path) -> Option<BTreeMap<String, String>> {
+    let raw = fs::read(path).ok()?;
+    if raw.is_empty() {
+        // Environnement illisible (processus d'un autre uid, zombie) : ne pas deviner.
+        return None;
+    }
+    let mut map = BTreeMap::new();
+    for part in raw.split(|b| *b == 0) {
+        if part.is_empty() {
+            continue;
+        }
+        let lossy = String::from_utf8_lossy(part);
+        if let Some((k, v)) = lossy.split_once('=') {
+            map.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    Some(map)
+}
+
+/// Vrai si l'un des premiers arguments est le binaire attendu. Un script Lutris lancé par
+/// `python3` porte le binaire en deuxième argument : deux positions sont regardées.
+fn runs_binary(cmdline: &[String], binary: &Path) -> bool {
+    cmdline.iter().take(2).any(|arg| {
+        let path = Path::new(arg);
+        path == binary || fs::canonicalize(path).map(|p| p == binary).unwrap_or(false)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp(name: &str) -> PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zos-procs-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        p
+    }
+
+    fn write_proc(root: &Path, pid: u32, ppid: u32, uid: u32, argv: &[&str], env: &[(&str, &str)]) {
+        let dir = root.join(pid.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("status"),
+            format!(
+                "Name:\tfake\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{uid}\t{uid}\t{uid}\t{uid}\nPPid:\t{ppid}\n"
+            ),
+        )
+        .unwrap();
+        let mut cmd = Vec::new();
+        for a in argv {
+            cmd.extend_from_slice(a.as_bytes());
+            cmd.push(0);
+        }
+        fs::write(dir.join("cmdline"), &cmd).unwrap();
+        let mut raw = Vec::new();
+        for (k, v) in env {
+            raw.extend_from_slice(format!("{k}={v}").as_bytes());
+            raw.push(0);
+        }
+        fs::write(dir.join("environ"), &raw).unwrap();
+    }
+
+    #[test]
+    fn ancres_acceptees_ou_refusees() {
+        assert_eq!(
+            valid_uuid("9f0c1f6e-0e4e-4b4a-9f1e-1d2c3b4a5e6f"),
+            Some("9f0c1f6e-0e4e-4b4a-9f1e-1d2c3b4a5e6f")
+        );
+        for raw in [
+            "",
+            "../etc/passwd",
+            "abc/def",
+            "abc\0def",
+            "abc def",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(valid_uuid(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn arborescence_synthetique_lue_sans_erreur() {
+        let root = temp("lecture");
+        write_proc(&root, 10, 1, 1000, &["/usr/bin/lutris"], &[("HOME", "/h")]);
+        write_proc(
+            &root,
+            11,
+            10,
+            1000,
+            &["/usr/bin/wine", "game.exe"],
+            &[(UUID_ENV, "uuid-jeu")],
+        );
+        // Entrée non numérique : ignorée.
+        fs::create_dir_all(root.join("self")).unwrap();
+
+        let table = ProcTable::at(&root);
+        assert_eq!(table.pids(), vec![10, 11]);
+        let info = table.info(10).unwrap();
+        assert_eq!(info.uid, 1000);
+        assert_eq!(info.parent, Some(1));
+        assert_eq!(info.cmdline, vec!["/usr/bin/lutris".to_owned()]);
+        assert!(info.uuid.is_none());
+        assert_eq!(table.uid_of(11), Some(1000));
+        assert!(table.info(99).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ancre_retrouvee_dans_la_descendance_seulement() {
+        let root = temp("descendance");
+        write_proc(&root, 100, 1, 1000, &["/usr/bin/lutris"], &[]);
+        write_proc(
+            &root,
+            101,
+            100,
+            1000,
+            &["/usr/bin/lutris-wrapper"],
+            &[(UUID_ENV, "notre-jeu")],
+        );
+        write_proc(
+            &root,
+            102,
+            101,
+            1000,
+            &["/usr/bin/wine-preloader"],
+            &[(UUID_ENV, "notre-jeu")],
+        );
+        // Autre jeu, hors de notre descendance : jamais retenu.
+        write_proc(
+            &root,
+            200,
+            1,
+            1000,
+            &["/usr/bin/wine-preloader"],
+            &[(UUID_ENV, "autre-jeu")],
+        );
+        let table = ProcTable::at(&root);
+        assert_eq!(table.uuid_in_tree(100, 1000), Some("notre-jeu".to_owned()));
+        assert_eq!(table.uuid_in_tree(102, 1000), Some("notre-jeu".to_owned()));
+        assert_eq!(
+            table.pids_with_uuid("notre-jeu", 1000),
+            vec![101, 102],
+            "les deux processus portent l'ancre"
+        );
+        assert_eq!(table.pids_with_uuid("autre-jeu", 1000), vec![200]);
+        // Mauvais uid : rien n'est retenu.
+        assert!(table.pids_with_uuid("notre-jeu", 1001).is_empty());
+        assert_eq!(table.uuid_in_tree(100, 1001), None);
+        assert!(table.uuid_in_tree(999, 1000).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn instance_detectee_par_le_chemin_du_binaire() {
+        let root = temp("instance");
+        let bin = root.join("lutris");
+        fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        write_proc(&root, 300, 1, 1000, &[bin.to_str().unwrap()], &[]);
+        // Lancement par l'interpréteur : le binaire est le deuxième argument.
+        write_proc(
+            &root,
+            301,
+            1,
+            1000,
+            &["/usr/bin/python3", bin.to_str().unwrap()],
+            &[],
+        );
+        write_proc(&root, 302, 1, 1000, &["/usr/bin/autre"], &[]);
+        let table = ProcTable::at(&root);
+        let found = table.instances(&bin, 1000, &[]);
+        assert_eq!(found, vec![300, 301]);
+        assert!(table.instances(&bin, 1000, &[300, 301]).is_empty());
+        assert!(table.instances(&bin, 1001, &[]).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn code_de_retour_lu_ou_absent() {
+        let root = temp("code");
+        let path = exit_code_path(&root, "uuid-jeu").unwrap();
+        assert_eq!(exit_code(&root, "uuid-jeu"), None, "fichier absent");
+        fs::write(&path, b"3\n").unwrap();
+        assert_eq!(exit_code(&root, "uuid-jeu"), Some(3));
+        fs::write(&path, b"pas un nombre").unwrap();
+        assert_eq!(exit_code(&root, "uuid-jeu"), None);
+        assert_eq!(exit_code(&root, "../x"), None);
+        assert!(exit_code_path(&root, "../x").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Vérification sur le vrai `/proc` : un processus enfant porteur de l'ancre est retrouvé.
+    #[test]
+    fn ancres_reelles_sur_proc() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let table = ProcTable::system();
+        let me = std::process::id();
+        let uid = table.uid_of(me).expect("uid du processus courant lisible");
+        let uuid = format!("zos-test-{}-{}", std::process::id(), me);
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 30")
+            .env(UUID_ENV, &uuid)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("lancement de la sonde");
+        let pid = child.id();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut found = Vec::new();
+        while Instant::now() < deadline {
+            found = table.pids_with_uuid(&uuid, uid);
+            if !found.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(found, vec![pid], "l'ancre doit être lue dans /proc");
+        assert_eq!(table.uuid_in_tree(me, uid).as_deref(), Some(uuid.as_str()));
+        assert!(table
+            .instances(Path::new("/bin/sh"), uid, &[pid])
+            .is_empty());
+
+        // Le descendant (le cas échéant) hérite de l'ancre : le groupe entier est arrêté.
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pid as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        // Après la fin du processus, l'ancre ne doit plus être trouvée.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !table.pids_with_uuid(&uuid, uid).is_empty() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(table.pids_with_uuid(&uuid, uid).is_empty());
+    }
+}

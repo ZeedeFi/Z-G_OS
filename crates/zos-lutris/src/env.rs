@@ -1,0 +1,71 @@
+//! Accès à l'environnement (PATH, système de fichiers, os-release) derrière un trait, pour les tests.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+pub trait Environment: Send + Sync {
+    /// Répertoires du PATH, dans l'ordre. Les entrées relatives sont ignorées.
+    fn path_entries(&self) -> Vec<PathBuf>;
+    fn is_executable(&self, path: &Path) -> bool;
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+    fn read_os_release(&self) -> io::Result<String>;
+    /// Variable d'environnement. Absente par défaut : les doublures ne lisent jamais l'env réel.
+    fn var(&self, _name: &str) -> Option<String> {
+        None
+    }
+    /// Contenu d'un fichier de configuration. Absent par défaut.
+    fn read_file(&self, _path: &Path) -> io::Result<String> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
+/// Implémentation réelle. Lecture seule.
+pub struct SystemEnvironment;
+
+/// Ne garde que les entrées absolues du PATH : une entrée relative permettrait de lancer
+/// un exécutable du répertoire courant.
+pub fn absolute_path_entries(path_var: &str) -> Vec<PathBuf> {
+    std::env::split_paths(path_var)
+        .filter(|p| p.is_absolute())
+        .collect()
+}
+
+impl Environment for SystemEnvironment {
+    fn path_entries(&self) -> Vec<PathBuf> {
+        std::env::var("PATH")
+            .map(|p| absolute_path_entries(&p))
+            .unwrap_or_default()
+    }
+
+    fn is_executable(&self, path: &Path) -> bool {
+        fs::metadata(path)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(path)
+    }
+
+    fn read_os_release(&self) -> io::Result<String> {
+        fs::read_to_string("/etc/os-release").or_else(|_| fs::read_to_string("/usr/lib/os-release"))
+    }
+
+    fn var(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn read_file(&self, path: &Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+}
+
+/// Recherche le premier exécutable `name` dans le PATH. Renvoie le chemin tel qu'il apparaît dans le PATH.
+pub fn find_executable(env: &dyn Environment, name: &str) -> Option<PathBuf> {
+    env.path_entries()
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|candidate| env.is_executable(candidate))
+}

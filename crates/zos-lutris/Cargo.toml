@@ -1,0 +1,13 @@
+[package]
+name = "zos-lutris"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# La détection n'utilise que la bibliothèque standard. `rusqlite` sert uniquement à lire `pga.db`
+# en lecture seule, avec SQLite compilé depuis la source. `zos-games` fournit le trait
+# `LaunchedProcess` que `process::LutrisProcess` implémente ; `nix` sert aux signaux.
+[dependencies]
+rusqlite.workspace = true
+zos-games.workspace = true
+nix.workspace = true

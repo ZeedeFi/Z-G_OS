@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.5.2"
+edition = "2021"
+license = "UNLICENSED"
+
+# Versions de référence : rustc 1.85.1. Voir docs/DEPENDENCIES.md.
+[workspace.dependencies]
+serde = { version = "=1.0.197", features = ["derive"] }
+serde_json = "=1.0.114"
+sysinfo = "=0.30.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+base64 = "0.22"
+nix = { version = "0.29", features = ["user", "signal"] }
+# Lecture seule de la base SQLite de Lutris. SQLite est compilé depuis la source (feature `bundled`) :
+# aucune bibliothèque système n'est requise. Licence SQLite : domaine public.
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
+proptest = "1"
+zos-core = { path = "crates/zos-core" }
+zos-acs = { path = "crates/zos-acs" }
+zos-crypto = { path = "crates/zos-crypto" }
+zos-security = { path = "crates/zos-security" }
+zos-dispatch = { path = "crates/zos-dispatch" }
+zos-modules = { path = "crates/zos-modules" }
+zos-transport = { path = "crates/zos-transport" }
+zos-games = { path = "crates/zos-games" }
+zos-lutris = { path = "crates/zos-lutris" }
+
+
+[package]
+name = "zos-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+nix.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zos-core.workspace = true
+zos-acs.workspace = true
+zos-crypto.workspace = true
+zos-security.workspace = true
+zos-dispatch.workspace = true
+zos-modules.workspace = true
+zos-transport.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -1,0 +1,519 @@
+//! Découverte des jeux Lutris : lecture de `pga.db` en lecture seule.
+//!
+//! Garanties :
+//! - la base est ouverte avec `SQLITE_OPEN_READ_ONLY` : aucune écriture n'est possible ;
+//! - Lutris n'est jamais exécuté, aucun fichier YAML n'est lu, aucun processus n'est lancé ;
+//! - le schéma est vérifié avant toute lecture ; une colonne requise absente donne `SchemaUnknown` ;
+//! - une base absente, verrouillée ou illisible donne un état explicite, jamais une réparation.
+//!
+//! L'identité d'un jeu est la colonne `id` de la table `games`. Le `slug` n'est pas unique : il sert
+//! seulement à l'affichage. Un jeu est considéré installé si `installed = 1` ET `configpath` non vide,
+//! ce qui reproduit la règle de Lutris (`Game.is_installed`).
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::ffi::ErrorCode;
+use rusqlite::{Connection, OpenFlags};
+
+use crate::env::Environment;
+
+pub const DB_FILE_NAME: &str = "pga.db";
+pub const CONF_FILE_NAME: &str = "lutris.conf";
+
+/// Délai d'attente maximal quand Lutris tient la base. Au-delà : `Locked`.
+pub const DB_BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Colonnes sans lesquelles la lecture est refusée.
+pub const REQUIRED_COLUMNS: &[&str] = &["id", "name", "installed", "configpath"];
+
+/// Colonnes lues si elles existent, ignorées sinon.
+pub const OPTIONAL_COLUMNS: &[&str] = &["slug", "runner", "platform", "directory"];
+
+/// Emplacements Lutris résolus pour l'utilisateur courant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LutrisPaths {
+    pub config_dir: PathBuf,
+    pub db_path: PathBuf,
+}
+
+impl LutrisPaths {
+    /// Résout `pga.db` selon les règles de Lutris : `XDG_DATA_HOME/lutris/pga.db` par défaut,
+    /// surcharge `pga_path` de `lutris.conf`. Aucune dotation par défaut n'est inventée : si `HOME`
+    /// manque, la résolution échoue.
+    pub fn resolve(env: &dyn Environment) -> Option<Self> {
+        let data_home = xdg_dir(env, "XDG_DATA_HOME")
+            .or_else(|| home_dir(env).map(|h| h.join(".local/share")))?;
+        let config_dir =
+            xdg_dir(env, "XDG_CONFIG_HOME").or_else(|| home_dir(env).map(|h| h.join(".config")))?;
+        let lutris_config_dir = config_dir.join("lutris");
+        let configured = env
+            .read_file(&lutris_config_dir.join(CONF_FILE_NAME))
+            .ok()
+            .and_then(|content| pga_path_from_conf(&content));
+        let db_path = match configured {
+            Some(p) if p.is_absolute() => p,
+            // Un chemin relatif est refusé : il dépendrait du répertoire courant.
+            _ => data_home.join("lutris").join(DB_FILE_NAME),
+        };
+        Some(Self {
+            config_dir: lutris_config_dir,
+            db_path,
+        })
+    }
+}
+
+fn xdg_dir(env: &dyn Environment, var: &str) -> Option<PathBuf> {
+    env.var(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn home_dir(env: &dyn Environment) -> Option<PathBuf> {
+    env.var("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// Lit `pga_path` dans la section `[lutris]` de `lutris.conf`.
+///
+/// Le format est celui de `configparser` : délimiteurs `=` et `:`, commentaires `#` et `;`.
+/// Aucune variable n'est interprétée et aucune valeur n'est exécutée.
+pub fn pga_path_from_conf(content: &str) -> Option<PathBuf> {
+    let mut in_section = false;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            in_section = name.trim() == "lutris";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some((key, value)) = split_setting(line) else {
+            continue;
+        };
+        if key == "pga_path" {
+            let value = value.trim();
+            if value.is_empty() {
+                return None;
+            }
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
+fn split_setting(line: &str) -> Option<(&str, &str)> {
+    let eq = line.find('=');
+    let colon = line.find(':');
+    let at = match (eq, colon) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+    Some((line[..at].trim(), line[at + 1..].trim()))
+}
+
+/// Un jeu tel que lu dans `pga.db`. Aucun champ n'est déduit ni réparé.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LutrisGame {
+    /// `games.id` : identité stable pendant la vie de la base.
+    pub id: i64,
+    pub name: String,
+    /// Non unique dans Lutris : affichage seulement.
+    pub slug: Option<String>,
+    pub runner: Option<String>,
+    pub platform: Option<String>,
+    /// `installed = 1` ET `configpath` non vide, comme `Game.is_installed` de Lutris.
+    pub installed: bool,
+    pub config_path: Option<String>,
+    pub directory: Option<String>,
+}
+
+/// Pourquoi la lecture a échoué. Aucun de ces cas n'est corrigé automatiquement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscoveryError {
+    /// `pga.db` absent.
+    Missing,
+    /// Base verrouillée par Lutris pendant le délai d'attente.
+    Locked,
+    /// Colonnes requises absentes.
+    SchemaUnknown(Vec<String>),
+    /// Toute autre erreur SQLite ou d'E/S. Le détail est conservé pour le diagnostic.
+    QueryFailed(String),
+}
+
+impl DiscoveryError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            DiscoveryError::Missing => "DatabaseMissing",
+            DiscoveryError::Locked => "DatabaseLocked",
+            DiscoveryError::SchemaUnknown(_) => "SchemaUnknown",
+            DiscoveryError::QueryFailed(_) => "QueryFailed",
+        }
+    }
+}
+
+/// Lit tous les jeux de `pga.db` en lecture seule, avec le délai d'attente par défaut.
+pub fn discover(path: &Path) -> Result<Vec<LutrisGame>, DiscoveryError> {
+    discover_with_timeout(path, DB_BUSY_TIMEOUT)
+}
+
+/// Variante utilisée par les tests pour ne pas attendre le délai complet.
+pub fn discover_with_timeout(
+    path: &Path,
+    timeout: Duration,
+) -> Result<Vec<LutrisGame>, DiscoveryError> {
+    if !path.is_file() {
+        return Err(DiscoveryError::Missing);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(f.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>
+        {
+            DiscoveryError::Locked
+        }
+        other => DiscoveryError::QueryFailed(other.to_string()),
+    })?;
+    conn.busy_timeout(timeout)
+        .map_err(|e| DiscoveryError::QueryFailed(e.to_string()))?;
+
+    let present = table_columns(&conn)?;
+    let missing: Vec<String> = REQUIRED_COLUMNS
+        .iter()
+        .filter(|c| !present.iter().any(|p| p == **c))
+        .map(|c| (*c).to_owned())
+        .collect();
+    if !missing.is_empty() {
+        return Err(DiscoveryError::SchemaUnknown(missing));
+    }
+
+    let mut wanted: Vec<&str> = REQUIRED_COLUMNS.to_vec();
+    for c in OPTIONAL_COLUMNS {
+        if present.iter().any(|p| p == c) {
+            wanted.push(c);
+        }
+    }
+    let sql = format!("SELECT {} FROM games ORDER BY id", wanted.join(", "));
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| DiscoveryError::QueryFailed(e.to_string()))?;
+    let index = |name: &str| wanted.iter().position(|c| *c == name);
+
+    let rows = stmt
+        .query_map([], |row| {
+            let text = |i: Option<usize>| -> rusqlite::Result<Option<String>> {
+                match i {
+                    Some(i) => Ok(row
+                        .get::<_, Option<String>>(i)?
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())),
+                    None => Ok(None),
+                }
+            };
+            let id = match index("id") {
+                Some(i) => row.get::<_, Option<i64>>(i)?.ok_or_else(|| {
+                    rusqlite::Error::InvalidColumnType(i, "id".into(), rusqlite::types::Type::Null)
+                })?,
+                None => {
+                    return Err(rusqlite::Error::InvalidColumnName("id".into()));
+                }
+            };
+            let installed_flag = match index("installed") {
+                Some(i) => row.get::<_, Option<i64>>(i)?.unwrap_or(0) != 0,
+                None => false,
+            };
+            let config_path = text(index("configpath"))?;
+            Ok(LutrisGame {
+                id,
+                name: text(index("name"))?.unwrap_or_default(),
+                slug: text(index("slug"))?,
+                runner: text(index("runner"))?,
+                platform: text(index("platform"))?,
+                installed: installed_flag && config_path.is_some(),
+                config_path,
+                directory: text(index("directory"))?,
+            })
+        })
+        .map_err(classify_sql)?;
+
+    let mut games = Vec::new();
+    for g in rows {
+        games.push(g.map_err(classify_sql)?);
+    }
+    Ok(games)
+}
+
+fn table_columns(conn: &Connection) -> Result<Vec<String>, DiscoveryError> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(games)")
+        .map_err(classify_sql)?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(classify_sql)?;
+    let mut out = Vec::new();
+    for n in names {
+        out.push(n.map_err(classify_sql)?.to_ascii_lowercase());
+    }
+    // Table absente ou vide : toutes les colonnes requises manquent.
+    if out.is_empty() {
+        return Ok(out);
+    }
+    Ok(out)
+}
+
+fn classify_sql(e: rusqlite::Error) -> DiscoveryError {
+    match &e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(f.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>
+        {
+            DiscoveryError::Locked
+        }
+        _ => DiscoveryError::QueryFailed(e.to_string()),
+    }
+}
+
+impl std::fmt::Display for DiscoveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DiscoveryError::Missing => write!(f, "base Lutris absente"),
+            DiscoveryError::Locked => write!(f, "base Lutris verrouillée"),
+            DiscoveryError::SchemaUnknown(cols) => {
+                write!(
+                    f,
+                    "schéma Lutris inconnu, colonnes absentes : {}",
+                    cols.join(", ")
+                )
+            }
+            DiscoveryError::QueryFailed(m) => write!(f, "lecture de la base Lutris en échec : {m}"),
+        }
+    }
+}
+
+impl std::error::Error for DiscoveryError {}
+
+impl From<io::Error> for DiscoveryError {
+    fn from(e: io::Error) -> Self {
+        DiscoveryError::QueryFailed(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fixture_dir(name: &str) -> PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zos-discovery-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        p
+    }
+
+    /// Base synthétique : mêmes colonnes que Lutris 0.5.14, valeurs inventées.
+    fn write_db(path: &Path, extra_sql: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE games (
+                id INTEGER PRIMARY KEY,
+                name TEXT,
+                sortname TEXT,
+                slug TEXT,
+                installer_slug TEXT,
+                parent_slug TEXT,
+                platform TEXT,
+                runner TEXT,
+                executable TEXT,
+                directory TEXT,
+                updated DATETIME,
+                lastplayed DATETIME,
+                installed INTEGER,
+                installed_at DATETIME,
+                year INTEGER,
+                configpath TEXT,
+                has_custom_banner INTEGER,
+                has_custom_icon INTEGER,
+                has_custom_coverart_big INTEGER,
+                playtime REAL,
+                hidden INTEGER,
+                service TEXT,
+                service_id TEXT,
+                discord_id TEXT
+            );",
+        )
+        .unwrap();
+        conn.execute_batch(extra_sql).unwrap();
+    }
+
+    #[test]
+    fn lecture_de_jeux_et_regles_d_installation() {
+        let dir = fixture_dir("lecture");
+        let db = dir.join(DB_FILE_NAME);
+        write_db(
+            &db,
+            "INSERT INTO games (id, name, slug, runner, platform, installed, configpath, directory) VALUES
+                (1, 'Celeste', 'celeste', 'wine', 'Windows', 1, 'celeste-1700000000', '/games/celeste'),
+                (2, 'Celeste', 'celeste', 'wine', 'Windows', 1, NULL, '/games/celeste-2'),
+                (3, 'Hollow Knight', 'hollow-knight', 'linux', 'Linux', 0, NULL, NULL);",
+        );
+        let games = discover(&db).unwrap();
+        assert_eq!(games.len(), 3);
+        // Deux lignes de même slug : identifiants distincts, aucune fusion.
+        assert_eq!((games[0].id, games[1].id), (1, 2));
+        assert_eq!(games[0].slug.as_deref(), Some("celeste"));
+        assert!(games[0].installed, "installed=1 et configpath présent");
+        assert!(
+            !games[1].installed,
+            "installed=1 sans configpath n'est pas installé (règle de Lutris)"
+        );
+        assert_eq!(games[1].config_path, None);
+        assert!(!games[2].installed);
+        assert_eq!(games[2].directory, None);
+        assert_eq!(games[0].runner.as_deref(), Some("wine"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base_absente() {
+        let dir = fixture_dir("absente");
+        let r = discover(&dir.join(DB_FILE_NAME));
+        assert_eq!(r, Err(DiscoveryError::Missing));
+        assert_eq!(r.unwrap_err().code(), "DatabaseMissing");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_sans_colonne_requise_refuse_sans_ecriture() {
+        let dir = fixture_dir("schema");
+        let db = dir.join(DB_FILE_NAME);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO games (id, name) VALUES (1, 'X');",
+        )
+        .unwrap();
+        drop(conn);
+        let before = fs::read(&db).unwrap();
+        let r = discover(&db);
+        let after = fs::read(&db).unwrap();
+        assert_eq!(
+            r,
+            Err(DiscoveryError::SchemaUnknown(vec![
+                "installed".into(),
+                "configpath".into()
+            ]))
+        );
+        assert_eq!(before, after, "la base n'est jamais modifiée");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base_verrouillee_signalee() {
+        let dir = fixture_dir("verrou");
+        let db = dir.join(DB_FILE_NAME);
+        write_db(
+            &db,
+            "INSERT INTO games (id, name, installed, configpath) VALUES (1, 'X', 1, 'x-1');",
+        );
+        let writer = Connection::open(&db).unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let r = discover_with_timeout(&db, Duration::from_millis(50));
+        writer.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(r, Err(DiscoveryError::Locked));
+        // Après relâchement, la lecture réussit : aucun état bloqué persistant.
+        assert_eq!(discover(&db).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base_non_inscriptible_lue_quand_meme() {
+        // La lecture seule doit fonctionner sur un fichier en 0400 : preuve qu'aucune écriture n'est tentée.
+        let dir = fixture_dir("lecture-seule");
+        let db = dir.join(DB_FILE_NAME);
+        write_db(
+            &db,
+            "INSERT INTO games (id, name, installed, configpath) VALUES (7, 'X', 1, 'x-1');",
+        );
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
+        let games = discover(&db).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, 7);
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolution_du_chemin_par_defaut_et_surcharge() {
+        let env = crate::fakes::FakeEnv::default()
+            .with_var("HOME", "/home/u")
+            .with_file(
+                "/home/u/.config/lutris/lutris.conf",
+                "[lutris]\npga_path = /srv/lutris/pga.db\n",
+            );
+        let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(paths.db_path, PathBuf::from("/srv/lutris/pga.db"));
+        assert_eq!(paths.config_dir, PathBuf::from("/home/u/.config/lutris"));
+
+        // XDG prioritaire, sans surcharge : chemin par défaut.
+        let env = crate::fakes::FakeEnv::default()
+            .with_var("HOME", "/home/u")
+            .with_var("XDG_DATA_HOME", "/data")
+            .with_var("XDG_CONFIG_HOME", "/conf");
+        let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(paths.db_path, PathBuf::from("/data/lutris/pga.db"));
+        assert_eq!(paths.config_dir, PathBuf::from("/conf/lutris"));
+
+        // HOME absent : aucune résolution inventée.
+        assert_eq!(
+            LutrisPaths::resolve(&crate::fakes::FakeEnv::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn surcharge_relative_ignoree() {
+        let env = crate::fakes::FakeEnv::default()
+            .with_var("HOME", "/home/u")
+            .with_file(
+                "/home/u/.config/lutris/lutris.conf",
+                "[autre]\npga_path = /x.db\n[lutris]\npga_path = relatif.db\n",
+            );
+        let paths = LutrisPaths::resolve(&env).unwrap();
+        assert_eq!(
+            paths.db_path,
+            PathBuf::from("/home/u/.local/share/lutris/pga.db")
+        );
+    }
+
+    #[test]
+    fn analyse_de_lutris_conf() {
+        assert_eq!(
+            pga_path_from_conf("[lutris]\npga_path = /a/pga.db\n"),
+            Some(PathBuf::from("/a/pga.db"))
+        );
+        assert_eq!(
+            pga_path_from_conf("[lutris]\npga_path: /a/pga.db\n"),
+            Some(PathBuf::from("/a/pga.db"))
+        );
+        assert_eq!(
+            pga_path_from_conf("# [lutris]\n[lutris]\n# pga_path = /x\nfoo = 1\n"),
+            None
+        );
+        assert_eq!(pga_path_from_conf("[autre]\npga_path = /a\n"), None);
+        assert_eq!(pga_path_from_conf("pga_path = /a\n"), None);
+    }
+}

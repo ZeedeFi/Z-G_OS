@@ -1,0 +1,117 @@
+//! Doublures de test : environnement et exécution de commandes simulés. Aucune lecture réelle.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::env::Environment;
+use crate::runner::{CommandOutput, CommandRunner, RunError};
+
+#[derive(Default)]
+pub struct FakeEnv {
+    pub path_dirs: Vec<PathBuf>,
+    /// Chemin tel qu'il apparaît dans le PATH -> chemin réel après résolution des liens.
+    pub executables: BTreeMap<PathBuf, PathBuf>,
+    pub os_release: Option<String>,
+    /// Variables d'environnement simulées (`HOME`, `XDG_*`).
+    pub vars: BTreeMap<String, String>,
+    /// Fichiers lisibles simulés (chemin -> contenu).
+    pub files: BTreeMap<PathBuf, String>,
+}
+
+impl FakeEnv {
+    pub fn with_var(mut self, name: &str, value: &str) -> Self {
+        self.vars.insert(name.to_owned(), value.to_owned());
+        self
+    }
+
+    pub fn with_file(mut self, path: &str, content: &str) -> Self {
+        self.files.insert(PathBuf::from(path), content.to_owned());
+        self
+    }
+}
+
+impl Environment for FakeEnv {
+    fn path_entries(&self) -> Vec<PathBuf> {
+        self.path_dirs.clone()
+    }
+    fn is_executable(&self, path: &Path) -> bool {
+        self.executables.contains_key(path)
+    }
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.executables
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+    fn read_os_release(&self) -> io::Result<String> {
+        self.os_release
+            .clone()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+    fn var(&self, name: &str) -> Option<String> {
+        self.vars.get(name).cloned()
+    }
+    fn read_file(&self, path: &Path) -> io::Result<String> {
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
+/// Réponses programmées, indexées par `programme premier-argument`. Un programme non programmé
+/// renvoie `RunError::NotFound` (comme un gestionnaire de paquets absent).
+#[derive(Default)]
+pub struct FakeRunner {
+    responses: BTreeMap<String, Result<CommandOutput, RunError>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl FakeRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn respond(mut self, key: &str, status: i32, stdout: &str) -> Self {
+        self.responses.insert(
+            key.to_owned(),
+            Ok(CommandOutput {
+                status,
+                stdout: stdout.to_owned(),
+            }),
+        );
+        self
+    }
+
+    pub fn fail(mut self, key: &str, err: RunError) -> Self {
+        self.responses.insert(key.to_owned(), Err(err));
+        self
+    }
+
+    /// Clés des appels effectués, dans l'ordre.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl CommandRunner for FakeRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[&str],
+        _timeout: Duration,
+    ) -> Result<CommandOutput, RunError> {
+        let key = format!("{program} {}", args.first().copied().unwrap_or(""));
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(key.clone());
+        self.responses
+            .get(&key)
+            .cloned()
+            .unwrap_or(Err(RunError::NotFound))
+    }
+}
