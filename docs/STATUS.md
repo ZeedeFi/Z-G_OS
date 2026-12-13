@@ -1,6 +1,6 @@
 # État d'avancement
 
-## 0.5.3 — Configuration native Lutris exposée par ACS ; Ubuntu : exécutable trouvé hors du PATH
+## 0.5.4 — Configuration native Lutris exposée par ACS ; Ubuntu et ses dérivés
 
 - `cargo test --workspace --locked` : **319 tests, 0 échec, 0 ignoré** ; rustfmt conforme ; clippy
   `-D warnings` sans avertissement.
@@ -237,7 +237,7 @@ Non vérifié :
 
 Limites connues :
 - Une distribution dérivée (Linux Mint, Pop!_OS, etc.) était refusée ici : seul `ID` était lu, pas `ID_LIKE`.
-  Corrigé en 0.5.3 (`distro_from_family`).
+  Corrigé en 0.5.4 (`distro_from_family`).
 - Une version 0.5.23 (Arch, Fedora) produit `UnvalidatedVersion` : son code n'a pas été lu.
 - Un paquet dpkg supprimé mais dont la configuration subsiste est traité comme non possédé.
 

@@ -1,6 +1,10 @@
 # Journal des modifications
 
-## 0.5.3 — Configuration native Lutris exposée par ACS ; Ubuntu : exécutable trouvé hors du PATH
+## 0.5.4 — Configuration native Lutris exposée par ACS ; Ubuntu, Debian et leurs dérivés
+
+L'étiquette `v0.5.3` a été créée avant la fusion du bloc 2 : son archive source ne contient ni la
+configuration native, ni la prise en charge d'`ID_LIKE`. La version 0.5.4 reprend tout le contenu
+annoncé ci-dessous, et son archive source est produite depuis `main`.
 
 ### Ajouts
 - `OP_LUTRIS_GAME_CONFIG` (`X7SCSMIW`, User, `{F_LUTRIS_ID}`) : lit le fichier natif du jeu
@@ -36,7 +40,7 @@
 - Aucun identifiant ACS modifié. Protocole ACS toujours en version 2 ; registre en version 10.
 - Ordre de recherche inchangé en pratique : le PATH d'abord, les chemins fixes ensuite. Un binaire
   présent dans le PATH garde la priorité.
-- Version du crate 0.5.3.
+- Version du crate 0.5.4.
 
 ### Vérifications
 - `cargo test --workspace --locked` : 319 tests, 0 échec. `cargo fmt --all -- --check` et
