@@ -1,5 +1,22 @@
 # État d'avancement
 
+## 0.5.3 — Ubuntu : exécutable trouvé hors du PATH
+
+- `cargo test --workspace --locked` : **307 tests passés, 0 échec, 0 ignoré** ; rustfmt conforme ; clippy
+  `-D warnings` sans avertissement.
+- Fait et testé :
+
+| Élément | Où | Tests |
+|---|---|---|
+| Recherche du binaire dans `/usr/local/bin`, `/usr/bin`, `/usr/games`, `/snap/bin` après le PATH | `zos-lutris/src/env.rs` | `/usr/games/lutris` trouvé avec un PATH sans `/usr/games` |
+| Installation Snap trouvée hors du PATH refusée | idem, `detector.rs` | `UnsupportedInstallType { Snap }`, aucune requête de paquet |
+
+- Non vérifié : aucune installation Lutris Ubuntu réelle n'a été touchée ; les tests utilisent un
+  environnement simulé. Ubuntu 24.04 fournit `0.5.14-2` (validée) ; Ubuntu 26.04 fournit `0.5.22-1`,
+  refusée par `UnvalidatedVersion`.
+- Limite connue : une distribution dérivée d'Ubuntu (Linux Mint, Pop!_OS) reste refusée, car seul `ID`
+  est lu et non `ID_LIKE`.
+
 ## 0.5.2 — Statistiques des jeux exposées par ACS (étape 6)
 
 - `cargo test --workspace --locked` : **280 tests passés, 0 échec, 0 ignoré** ; rustfmt conforme ; clippy

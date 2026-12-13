@@ -80,6 +80,47 @@ fn lutris_absent() {
 }
 
 #[test]
+fn lutris_trouve_hors_du_path_dans_usr_games() {
+    // Ubuntu installe le binaire dans /usr/games. Ce répertoire manque au PATH d'un service
+    // systemd : les chemins système fixes doivent le trouver quand même.
+    let mut env = FakeEnv {
+        path_dirs: vec![PathBuf::from("/usr/bin")],
+        os_release: Some(UBUNTU_RELEASE.into()),
+        ..FakeEnv::default()
+    };
+    env.executables
+        .insert(PathBuf::from(BIN), PathBuf::from(BIN));
+    let (state, _) = detect(env, debian_runner(DPKG_INSTALLED));
+    let LutrisState::Available(install) = state else {
+        panic!("Available attendu : {state:?}");
+    };
+    assert_eq!(install.binary, PathBuf::from(BIN));
+    assert_eq!(install.package.manager, PackageManager::Dpkg);
+}
+
+#[test]
+fn snap_trouve_hors_du_path_est_refuse() {
+    // /snap/bin n'est pas toujours dans le PATH : l'installation Snap reste reconnue et refusée.
+    let mut env = FakeEnv {
+        path_dirs: vec![PathBuf::from("/usr/bin")],
+        os_release: Some(UBUNTU_RELEASE.into()),
+        ..FakeEnv::default()
+    };
+    env.executables.insert(
+        PathBuf::from("/snap/bin/lutris"),
+        PathBuf::from("/snap/bin/lutris"),
+    );
+    let (state, calls) = detect_with_calls(env, FakeRunner::new());
+    assert_eq!(
+        state,
+        LutrisState::UnsupportedInstallType {
+            kind: InstallKind::Snap
+        }
+    );
+    assert!(calls.is_empty(), "aucune requête de paquet pour Snap");
+}
+
+#[test]
 fn paquet_officiel_debian_disponible() {
     let report = LutrisDetector::new(
         Box::new(env_with(BIN, BIN, Some(DEBIAN_RELEASE))),

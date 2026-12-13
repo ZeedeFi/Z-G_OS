@@ -1,6 +1,34 @@
 # Z-OS_API
 
-API système de Z-G OS, écrite en Rust. Version 0.5.2.
+API système de Z-G OS, écrite en Rust. Version 0.5.3.
+
+## Ubuntu
+
+Installation du Lutris officiel (dépôt `universe`) :
+
+```
+sudo add-apt-repository universe     # si universe n'est pas activé
+sudo apt update
+sudo apt install lutris
+```
+
+Ubuntu 24.04 fournit `lutris 0.5.14-2`, version validée. Ubuntu 26.04 fournit `0.5.22-1` :
+la détection répond `UnvalidatedVersion` tant que le code de cette version n'a pas été relu.
+Le paquet place l'exécutable dans `/usr/games/lutris` ; la détection cherche le binaire dans le
+PATH, puis dans `/usr/local/bin`, `/usr/bin`, `/usr/games` et `/snap/bin`. Une installation
+Flatpak, Snap ou un binaire non possédé par un paquet est refusée explicitement.
+
+Outils de compilation (aucune bibliothèque SQLite système n'est requise, SQLite est compilé
+depuis la source) :
+
+```
+sudo apt install build-essential curl
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # rustc 1.85.1
+```
+
+Le lancement d'un jeu transmet `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` et
+`DBUS_SESSION_BUS_ADDRESS` : démarrez `zos-api serve` dans la session de bureau de l'utilisateur
+qui lance les jeux, avec `XDG_RUNTIME_DIR` défini.
 
 ## Compiler et tester
 

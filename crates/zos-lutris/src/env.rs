@@ -88,10 +88,22 @@ impl Environment for SystemEnvironment {
     }
 }
 
-/// Recherche le premier exécutable `name` dans le PATH. Renvoie le chemin tel qu'il apparaît dans le PATH.
+/// Répertoires système vérifiés après le PATH.
+///
+/// Debian et Ubuntu installent les jeux dans `/usr/games` et le paquet officiel Lutris y place son
+/// binaire. Ce répertoire est dans le PATH d'une session de bureau, mais pas toujours dans celui
+/// d'un service lancé par systemd. Ces chemins fixes évitent une fausse réponse `NotInstalled`.
+/// `/snap/bin` est inclus pour que l'installation Snap soit reconnue et refusée explicitement.
+pub const SYSTEM_BINARY_DIRS: &[&str] = &["/usr/local/bin", "/usr/bin", "/usr/games", "/snap/bin"];
+
+/// Recherche le premier exécutable `name` dans le PATH, puis dans `SYSTEM_BINARY_DIRS`.
+/// Renvoie le chemin tel qu'il est construit, sans résolution de lien.
 pub fn find_executable(env: &dyn Environment, name: &str) -> Option<PathBuf> {
-    env.path_entries()
-        .into_iter()
-        .map(|dir| dir.join(name))
+    let from_path = env.path_entries().into_iter().map(|dir| dir.join(name));
+    let from_system = SYSTEM_BINARY_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join(name));
+    from_path
+        .chain(from_system)
         .find(|candidate| env.is_executable(candidate))
 }

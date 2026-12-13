@@ -1,5 +1,29 @@
 # Journal des modifications
 
+## 0.5.3 — Ubuntu : exécutable trouvé hors du PATH
+
+### Ajouts
+- `SYSTEM_BINARY_DIRS` (`crates/zos-lutris/src/env.rs`) : après le PATH, la détection vérifie
+  `/usr/local/bin`, `/usr/bin`, `/usr/games` et `/snap/bin`. Debian et Ubuntu installent le paquet
+  officiel dans `/usr/games`, répertoire absent du PATH d'un service systemd : la détection
+  répondait `NotInstalled` sur une installation correcte.
+- Une installation Snap trouvée hors du PATH est reconnue et refusée avec
+  `UnsupportedInstallType { kind: Snap }`, sans requête de paquet.
+- README : section Ubuntu (paquet officiel, outils de compilation, session de bureau).
+
+### Compatibilité
+- Aucun identifiant ACS modifié. Protocole ACS toujours en version 2, registre toujours en version 10.
+- Ordre de recherche inchangé en pratique : le PATH d'abord, les chemins fixes ensuite. Un binaire
+  présent dans le PATH garde la priorité.
+- Version du crate 0.5.3.
+
+### Vérifications
+- `cargo test --workspace --locked` : 307 tests, 0 échec. `cargo fmt --all -- --check` et
+  `cargo clippy --workspace --all-targets -- -D warnings` conformes.
+- Non vérifié : aucune installation Lutris Ubuntu réelle n'a été touchée ; les tests utilisent un
+  environnement simulé. Ubuntu 26.04 fournit `0.5.22-1`, refusée (`UnvalidatedVersion`) tant que le
+  code de cette version n'a pas été relu.
+
 ## 0.5.2 — Statistiques des jeux exposées par ACS (étape 6)
 
 ### Ajouts
