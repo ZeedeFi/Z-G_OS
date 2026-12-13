@@ -173,10 +173,11 @@ Le lancement (§9, `launcher.rs`) est le seul point qui exécute le binaire `lut
 installé, avec `lutris:rungameid/<id>`.
 
 Chaîne de décision (ordre fixe) :
-1. Recherche de l'exécutable `lutris` dans le PATH (entrées absolues seulement) ; absent -> `NotInstalled`.
+1. Recherche de l'exécutable `lutris` dans le PATH (entrées absolues seulement), puis dans les
+   répertoires système `/usr/local/bin`, `/usr/bin`, `/usr/games`, `/snap/bin` ; absent -> `NotInstalled`.
 2. Résolution du chemin réel ; lien cassé -> `NotInstalled`.
 3. Chemin Flatpak ou Snap -> `UnsupportedInstallType` (aucune requête de paquet).
-4. Distribution (`ID` de `/etc/os-release`) : `debian`, `ubuntu` (dpkg), `arch` (pacman), `fedora` (rpm) ; autre -> `UnsupportedInstallType { UnknownDistribution }`.
+4. Distribution (`ID` puis `ID_LIKE` de `/etc/os-release`) : `debian`, `ubuntu` (dpkg), `arch` (pacman), `fedora` (rpm). Un dérivé est accepté seulement si `ID_LIKE` contient `debian` ou `ubuntu` ; autre -> `UnsupportedInstallType { UnknownDistribution }`.
 5. Propriétaire du fichier selon le gestionnaire : absent, non possédé, requête en échec -> `UnsupportedInstallType`.
 6. Nom du paquet différent de `lutris` (ex. `lutris-git`) -> `UnsupportedPackage`.
 7. Version amont hors liste validée (0.5.14 seule) -> `UnvalidatedVersion`.

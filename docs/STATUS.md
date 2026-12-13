@@ -2,7 +2,7 @@
 
 ## 0.5.3 — Configuration native Lutris exposée par ACS ; Ubuntu : exécutable trouvé hors du PATH
 
-- `cargo test --workspace --locked` : **TESTS_PLACEHOLDER, 0 échec, 0 ignoré** ; rustfmt conforme ; clippy
+- `cargo test --workspace --locked` : **319 tests, 0 échec, 0 ignoré** ; rustfmt conforme ; clippy
   `-D warnings` sans avertissement.
 - Registre ACS version 10 : **92 identifiants**. Sept ajouts, aucun identifiant existant modifié.
 - Fait et testé :
@@ -16,7 +16,7 @@
 | Écriture atomique et durable | `config.rs`, `env.rs` | `.tmp` relu puis renommé ; `fsync` avant `rename` |
 | Recherche du binaire dans `/usr/local/bin`, `/usr/bin`, `/usr/games`, `/snap/bin` après le PATH | `zos-lutris/src/env.rs` | `/usr/games/lutris` trouvé avec un PATH sans `/usr/games` |
 | Installation Snap trouvée hors du PATH refusée | idem, `detector.rs` | `UnsupportedInstallType { Snap }`, aucune requête de paquet |
-| Dérivés d'Ubuntu et Debian acceptés par `ID_LIKE` | `zos-lutris/src/os_release.rs`, `detector.rs` | Linux Mint, Pop!_OS, Kali acceptés ; `ID_LIKE=arch` non |
+| Dérivés d'Ubuntu et Debian acceptés par `ID_LIKE` | `zos-lutris/src/os_release.rs`, `detector.rs` | Linux Mint (ubuntu) et Kali (debian) -> `Available` ; CachyOS (`ID_LIKE=arch`) refusé, aucune requête |
 
 - Non vérifié : aucune installation Lutris réelle n'a été touchée ; les tests utilisent une base SQLite
   synthétique et un environnement simulé. Le catalogue réel des clés de chaque onglet reste à relever
@@ -236,7 +236,8 @@ Non vérifié :
 - La détection d'une installation Lutris réelle : Lutris n'est pas installé, comme exigé.
 
 Limites connues :
-- Une distribution dérivée (Linux Mint, Pop!_OS, etc.) est refusée : seul `ID` est lu, pas `ID_LIKE`.
+- Une distribution dérivée (Linux Mint, Pop!_OS, etc.) était refusée ici : seul `ID` était lu, pas `ID_LIKE`.
+  Corrigé en 0.5.3 (`distro_from_family`).
 - Une version 0.5.23 (Arch, Fedora) produit `UnvalidatedVersion` : son code n'a pas été lu.
 - Un paquet dpkg supprimé mais dont la configuration subsiste est traité comme non possédé.
 

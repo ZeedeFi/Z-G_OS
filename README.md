@@ -18,6 +18,11 @@ Le paquet place l'exécutable dans `/usr/games/lutris` ; la détection cherche l
 PATH, puis dans `/usr/local/bin`, `/usr/bin`, `/usr/games` et `/snap/bin`. Une installation
 Flatpak, Snap ou un binaire non possédé par un paquet est refusée explicitement.
 
+Les distributions dérivées d'Ubuntu et de Debian sont acceptées quand `/etc/os-release` déclare
+`ID_LIKE=ubuntu` ou `ID_LIKE=debian` (Linux Mint, Pop!_OS, Kali, etc.). Elles utilisent `dpkg` et
+le paquet officiel `lutris`. Un dérivé d'Arch ou de Fedora reste refusé (`UnknownDistribution`) :
+son paquet officiel n'a pas été vérifié.
+
 Outils de compilation (aucune bibliothèque SQLite système n'est requise, SQLite est compilé
 depuis la source) :
 

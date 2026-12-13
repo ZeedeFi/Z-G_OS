@@ -374,12 +374,63 @@ fn gestionnaire_de_paquets_absent() {
 }
 
 #[test]
-fn distribution_inconnue_refusee_sans_requete() {
+fn derive_ubuntu_accepte_par_id_like() {
+    // Linux Mint ne fournit pas de paquet Lutris officiel : la détection est acceptée, puis la
+    // requête code de retour répond `Unowned`.
+    let report = LutrisDetector::new(
+        Box::new(env_with(
+            BIN,
+            BIN,
+            Some("NAME=\"Linux Mint\"\nID=linuxmint\nID_LIKE=ubuntu\n"),
+        )),
+        Box::new(FakeRunner::new().respond("dpkg -S", 0, DPKG_OWNED).respond(
+            "dpkg-query -W",
+            0,
+            DPKG_INSTALLED,
+        )),
+    )
+    .detect();
+    let LutrisState::Available(install) = report.state else {
+        panic!("Available attendu : {:?}", report.state);
+    };
+    assert_eq!(install.package.manager, PackageManager::Dpkg);
+    // L'identifiant réel est conservé, pas celui de la famille.
+    assert_eq!(report.distribution_id.as_deref(), Some("linuxmint"));
+}
+
+#[test]
+fn derive_debian_accepte_par_id_like() {
+    let (state, _) = detect(
+        env_with(BIN, BIN, Some("NAME=\"Kali\"\nID=kali\nID_LIKE=debian\n")),
+        debian_runner(DPKG_INSTALLED),
+    );
+    assert!(
+        matches!(state, LutrisState::Available(_)),
+        "Available attendu : {state:?}"
+    );
+}
+
+#[test]
+fn derive_arch_refuse_sans_requete() {
+    // CachyOS : `ID=cachyos`, `ID_LIKE=arch`. Seul le paquet d'Arch a été vérifié.
     let env = env_with(
         BIN,
         BIN,
-        Some("NAME=\"Linux Mint\"\nID=linuxmint\nID_LIKE=ubuntu\n"),
+        Some("NAME=\"CachyOS\"\nID=cachyos\nID_LIKE=arch\n"),
     );
+    let (state, calls) = detect_with_calls(env, FakeRunner::new());
+    assert_eq!(
+        state,
+        LutrisState::UnsupportedInstallType {
+            kind: InstallKind::UnknownDistribution
+        }
+    );
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn distribution_inconnue_refusee_sans_requete() {
+    let env = env_with(BIN, BIN, Some("NAME=\"Inconnue\"\nID=inconnue\n"));
     let (state, calls) = detect_with_calls(env, FakeRunner::new());
     assert_eq!(
         state,

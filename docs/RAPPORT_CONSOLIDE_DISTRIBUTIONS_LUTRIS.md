@@ -102,7 +102,8 @@ Décision validée : **paquets système uniquement**, Flatpak et Snap exclus.
 2. **Rejeter** si le chemin réel est sous `/var/lib/flatpak`, `/snap`, `~/.local/share/flatpak`, ou un wrapper Flatpak
    (ex. `/usr/bin/flatpak` utilisé comme exécutable).
 3. Interroger le gestionnaire de paquets selon la famille de la distribution (`/etc/os-release`, champs `ID` et
-   `ID_LIKE`) :
+   `ID_LIKE`). Un identifiant exact passe en premier ; une distribution dérivée n'est acceptée que si `ID_LIKE`
+   contient `debian` ou `ubuntu` (implémenté en 0.5.3 : voir `distro_from_family`) :
    - `debian`/`ubuntu` : `dpkg-query` ; état attendu `install ok installed`.
    - `arch` : `pacman -Qo <chemin>` puis `pacman -Q <nom>` ; **nom du paquet attendu : `lutris`** (le nom `lutris-git`
      est un paquet communautaire, non supporté).

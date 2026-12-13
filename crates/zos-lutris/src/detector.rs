@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::env::{find_executable, Environment, SystemEnvironment};
-use crate::os_release::{distro_from_id, parse_id, sanitize_id};
+use crate::os_release::{distro_from_family, parse_id, parse_id_like, sanitize_id};
 use crate::owner::{query_owner, OwnerLookup};
 use crate::runner::{CommandRunner, SystemRunner};
 use crate::state::{DetectionReport, Distro, InstallKind, LutrisInstall, LutrisState};
@@ -46,13 +46,16 @@ impl LutrisDetector {
     }
 
     pub fn detect(&self) -> DetectionReport {
-        let distribution_id = self
-            .env
-            .read_os_release()
-            .ok()
-            .and_then(|content| parse_id(&content))
+        let os_release = self.env.read_os_release().ok();
+        let distribution_id = os_release
+            .as_deref()
+            .and_then(parse_id)
             .and_then(|id| sanitize_id(&id));
-        let distro = distribution_id.as_deref().and_then(distro_from_id);
+        // `ID_LIKE` accepte les dérivés d'Ubuntu et Debian ; l'identifiant exact reste prioritaire.
+        let id_like = os_release.as_deref().map(parse_id_like).unwrap_or_default();
+        let distro = distribution_id
+            .as_deref()
+            .and_then(|id| distro_from_family(id, &id_like));
         let (state, binary_path) = self.evaluate(distro);
         DetectionReport {
             state,

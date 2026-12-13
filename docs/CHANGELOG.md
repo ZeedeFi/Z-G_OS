@@ -39,7 +39,7 @@
 - Version du crate 0.5.3.
 
 ### Vérifications
-- `cargo test --workspace --locked` : TESTS_PLACEHOLDER, 0 échec. `cargo fmt --all -- --check` et
+- `cargo test --workspace --locked` : 319 tests, 0 échec. `cargo fmt --all -- --check` et
   `cargo clippy --workspace --all-targets -- -D warnings` conformes.
 - Non vérifié : aucune installation Lutris réelle n'a été touchée. Les tests utilisent une base
   SQLite synthétique et un environnement simulé ; le catalogue réel des clés de chaque onglet reste
