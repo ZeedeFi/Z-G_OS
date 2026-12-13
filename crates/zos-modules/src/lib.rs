@@ -4,6 +4,7 @@ pub mod cache;
 pub mod core_ops;
 pub mod games;
 pub mod lutris;
+pub mod lutris_config;
 pub mod process;
 pub mod storage;
 pub mod system;
@@ -55,7 +56,16 @@ pub fn default_dispatcher(cfg: &ModuleConfig) -> Result<Dispatcher, String> {
     d.register(Box::new(process::ProcessList::new()))?;
     d.register(Box::new(storage::StorageList))?;
     d.register(Box::new(lutris::LutrisStatus::new(lutris_detector.clone())))?;
-    d.register(Box::new(lutris::LutrisGames::new(lutris_detector)))?;
+    d.register(Box::new(lutris::LutrisGames::new(lutris_detector.clone())))?;
+    d.register(Box::new(lutris_config::LutrisGameConfig::new(
+        lutris_detector.clone(),
+    )))?;
+    d.register(Box::new(lutris_config::LutrisGameConfigSet::new(
+        lutris_detector.clone(),
+    )))?;
+    d.register(Box::new(lutris_config::LutrisGameRename::new(
+        lutris_detector,
+    )))?;
     for op in [
         games::GameOp::Add,
         games::GameOp::Remove,

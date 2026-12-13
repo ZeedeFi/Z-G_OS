@@ -165,17 +165,24 @@ implémente ; le format du registre JSON ne change pas.
 
 | Onglet Lutris | Clés concernées | Opération proposée | État |
 |---|---|---|---|
-| Game Info | `game:name`, `game:slug`, `game:year`, `game:runner`, `game:directory` | `OP_LUTRIS_GAME_INFO_GET` / `..._SET` | à faire |
-| Game Options | `game:exe`, `game:args`, `game:working_dir`, `game:prefix`, `game:arch` | `OP_LUTRIS_GAME_OPTIONS_GET` / `..._SET` | à faire |
-| Runner Options | `<runner>:*` | `OP_LUTRIS_RUNNER_OPTIONS_GET` / `..._SET` | à faire |
-| System Options | `system:*` | `OP_LUTRIS_SYSTEM_OPTIONS_GET` / `..._SET` | à faire |
-| Advanced | `game:limit_fps`, `game:reset_desktop`, `game:disable_compositor`, `system:env` | `OP_LUTRIS_ADVANCED_GET` / `..._SET` | à faire |
-| Scripts | `game:prelaunch_command`, `game:postexit_command`, `game:prelaunch_wait` | `OP_LUTRIS_SCRIPTS_GET` / `..._SET` | à faire |
-| (renommage) | `games.name` | `OP_LUTRIS_GAME_RENAME` | à faire |
+| Game Info | `game:name`, `game:slug`, `game:year`, `game:runner`, `game:directory` | `OP_LUTRIS_GAME_CONFIG` / `OP_LUTRIS_GAME_CONFIG_SET` (générique) | générique fait |
+| Game Options | `game:exe`, `game:args`, `game:working_dir`, `game:prefix`, `game:arch` | idem | générique fait |
+| Runner Options | `<runner>:*` | idem | générique fait |
+| System Options | `system:*` | idem | générique fait |
+| Advanced | `game:limit_fps`, `game:reset_desktop`, `game:disable_compositor`, `system:env` | idem | générique fait |
+| Scripts | `game:prelaunch_command`, `game:postexit_command`, `game:prelaunch_wait` | idem | générique fait |
+| (renommage) | `games.name` | `OP_LUTRIS_GAME_RENAME` (`SDHEQWI8`) | fait |
 | (illustrations) | fournisseurs de métadonnées | `OP_LUTRIS_GAME_ART` | à faire |
 
 Règle commune : une opération `SET` modifie **une seule clé**, refuse un nom de clé inconnu et
 refuse si une instance Lutris tourne.
+
+Choix d'implémentation (étape 10) : une seule paire d'opérations génériques
+`OP_LUTRIS_GAME_CONFIG` (`X7SCSMIW`) et `OP_LUTRIS_GAME_CONFIG_SET` (`S2MK5EFQ`) remplace les paires
+par onglet. Les noms de section et de clé sont ceux de Lutris, validés (minuscules, chiffres, `_`, `-`)
+et limités en longueur. Un jeu sans `configpath`, un fichier absent ou un nom refusé donnent une erreur
+explicite, jamais une écriture partielle. La liste fermée des clés de chaque onglet n'est pas figée :
+elle dépend de la version et du runner, et sera documentée après relevé sur une installation réelle.
 
 ## 7. Mécanismes de lecture et d'écriture
 

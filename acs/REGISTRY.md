@@ -1,4 +1,4 @@
-# Registre ACS — Version 9
+# Registre ACS — Version 10
 
 Source unique : `acs/registry.tsv`. Ce document et `crates/zos-acs/src/registry.rs` sont générés par `acs/gen_registry.py`. Règles : 8 caractères A-Z et 0-9, signification fixe, jamais réutilisés après retrait.
 
@@ -25,6 +25,9 @@ Source unique : `acs/registry.tsv`. Ce document et `crates/zos-acs/src/registry.
 | OP_GAME_RUN_STATUS | ODOERVGX | User | État du processus d'un jeu (sans attente) |
 | OP_GAME_STOP | Y5QNKXC2 | User | Arrêt propre du processus d'un jeu |
 | OP_GAME_STATS | FR9RHYL6 | User | Lire les statistiques durables d'un jeu |
+| OP_LUTRIS_GAME_CONFIG | X7SCSMIW | User | Lire la configuration native d'un jeu Lutris (sections et clés, lecture seule) |
+| OP_LUTRIS_GAME_CONFIG_SET | S2MK5EFQ | User | Modifier ou supprimer une clé de la configuration native d'un jeu Lutris |
+| OP_LUTRIS_GAME_RENAME | SDHEQWI8 | User | Renommer un jeu Lutris (colonne games.name) |
 
 ## Champs
 
@@ -82,6 +85,10 @@ Source unique : `acs/registry.tsv`. Ce document et `crates/zos-acs/src/registry.
 | F_SESSIONS | CQL6EGX8 | Nombre de sessions comptabilisées |
 | F_LAST_LAUNCH_AT | P7DZ702W | Date du dernier lancement (secondes Unix) |
 | F_LAST_END_AT | B0QV07DU | Date de la dernière fin de session (secondes Unix) |
+| F_SECTION | EBS8YVLN | Section d'un fichier de jeu Lutris (game, system, runner) |
+| F_CONFIG_KEY | GJPGE3U8 | Clé d'une section de fichier de jeu |
+| F_CONFIG_VALUE | AXVHAGUW | Valeur scalaire d'une clé de fichier de jeu |
+| F_SECTIONS | FDLQ921U | Sections et clés d'un fichier de jeu (objet section → objet clé → valeur) |
 
 ## Codes de réponse
 

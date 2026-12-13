@@ -79,8 +79,13 @@ impl Environment for SystemEnvironment {
         fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
     }
 
+    /// Écrit puis synchronise sur disque (`fsync`) : le `rename` qui suit ne peut pas publier un
+    /// contenu resté dans le cache du noyau si la machine s'arrête.
     fn write_file(&self, path: &Path, content: &str) -> io::Result<()> {
-        fs::write(path, content)
+        use std::io::Write;
+        let mut file = fs::File::create(path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {

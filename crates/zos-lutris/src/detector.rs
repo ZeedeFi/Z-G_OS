@@ -33,6 +33,13 @@ impl LutrisDetector {
         crate::discovery::LutrisPaths::resolve(self.env.as_ref())
     }
 
+    /// Environnement utilisé par le détecteur. Permet à la couche ACS de lire et d'écrire les
+    /// fichiers de jeu avec exactement le même environnement que la détection (et les mêmes
+    /// doublures en test).
+    pub fn environment(&self) -> &dyn Environment {
+        self.env.as_ref()
+    }
+
     /// Contrôle du binaire avant lancement : chemin absolu, exécutable, inchangé depuis la détection.
     pub fn check_binary(&self, path: &Path) -> Result<(), String> {
         crate::launcher::check_binary(path, self.env.as_ref())

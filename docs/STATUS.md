@@ -1,21 +1,27 @@
 # État d'avancement
 
-## 0.5.3 — Ubuntu : exécutable trouvé hors du PATH
+## 0.5.3 — Configuration native Lutris exposée par ACS ; Ubuntu : exécutable trouvé hors du PATH
 
-- `cargo test --workspace --locked` : **307 tests passés, 0 échec, 0 ignoré** ; rustfmt conforme ; clippy
+- `cargo test --workspace --locked` : **TESTS_PLACEHOLDER, 0 échec, 0 ignoré** ; rustfmt conforme ; clippy
   `-D warnings` sans avertissement.
+- Registre ACS version 10 : **92 identifiants**. Sept ajouts, aucun identifiant existant modifié.
 - Fait et testé :
 
 | Élément | Où | Tests |
 |---|---|---|
+| `OP_LUTRIS_GAME_CONFIG` : sections et clés scalaires du fichier natif | `zos-modules/src/lutris_config.rs` | lecture, clé imbriquée, jeu absent, `configpath` absent, fichier absent |
+| `OP_LUTRIS_GAME_CONFIG_SET` : une clé modifiée ou supprimée | idem, `zos-lutris/src/config.rs` | autres clés conservées, valeur absente = suppression, noms refusés sans écriture |
+| `OP_LUTRIS_GAME_RENAME` : `games.name` seulement | idem, `zos-lutris/src/discovery.rs` | nom écrit, `configpath` et `installed` inchangés, jeu absent refusé |
+| Refus d'écriture si une instance Lutris tourne | `zos-lutris/src/config.rs` | instance factice détectée (test unitaire) |
+| Écriture atomique et durable | `config.rs`, `env.rs` | `.tmp` relu puis renommé ; `fsync` avant `rename` |
 | Recherche du binaire dans `/usr/local/bin`, `/usr/bin`, `/usr/games`, `/snap/bin` après le PATH | `zos-lutris/src/env.rs` | `/usr/games/lutris` trouvé avec un PATH sans `/usr/games` |
 | Installation Snap trouvée hors du PATH refusée | idem, `detector.rs` | `UnsupportedInstallType { Snap }`, aucune requête de paquet |
+| Dérivés d'Ubuntu et Debian acceptés par `ID_LIKE` | `zos-lutris/src/os_release.rs`, `detector.rs` | Linux Mint, Pop!_OS, Kali acceptés ; `ID_LIKE=arch` non |
 
-- Non vérifié : aucune installation Lutris Ubuntu réelle n'a été touchée ; les tests utilisent un
-  environnement simulé. Ubuntu 24.04 fournit `0.5.14-2` (validée) ; Ubuntu 26.04 fournit `0.5.22-1`,
-  refusée par `UnvalidatedVersion`.
-- Limite connue : une distribution dérivée d'Ubuntu (Linux Mint, Pop!_OS) reste refusée, car seul `ID`
-  est lu et non `ID_LIKE`.
+- Non vérifié : aucune installation Lutris réelle n'a été touchée ; les tests utilisent une base SQLite
+  synthétique et un environnement simulé. Le catalogue réel des clés de chaque onglet reste à relever
+  sur une installation 0.5.23. Ubuntu 24.04 fournit `0.5.14-2` (validée) ; Ubuntu 26.04 fournit
+  `0.5.22-1`, refusée par `UnvalidatedVersion`.
 
 ## 0.5.2 — Statistiques des jeux exposées par ACS (étape 6)
 

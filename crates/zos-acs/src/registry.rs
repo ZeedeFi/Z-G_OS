@@ -21,6 +21,9 @@ pub const OP_GAME_LAUNCH: &str = "ZOEUDAAD";
 pub const OP_GAME_RUN_STATUS: &str = "ODOERVGX";
 pub const OP_GAME_STOP: &str = "Y5QNKXC2";
 pub const OP_GAME_STATS: &str = "FR9RHYL6";
+pub const OP_LUTRIS_GAME_CONFIG: &str = "X7SCSMIW";
+pub const OP_LUTRIS_GAME_CONFIG_SET: &str = "S2MK5EFQ";
+pub const OP_LUTRIS_GAME_RENAME: &str = "SDHEQWI8";
 
 // Champs
 pub const F_VERSION: &str = "T1NYFR0Y";
@@ -75,6 +78,10 @@ pub const F_PLAYTIME_SECS: &str = "WRS4EEC3";
 pub const F_SESSIONS: &str = "CQL6EGX8";
 pub const F_LAST_LAUNCH_AT: &str = "P7DZ702W";
 pub const F_LAST_END_AT: &str = "B0QV07DU";
+pub const F_SECTION: &str = "EBS8YVLN";
+pub const F_CONFIG_KEY: &str = "GJPGE3U8";
+pub const F_CONFIG_VALUE: &str = "AXVHAGUW";
+pub const F_SECTIONS: &str = "FDLQ921U";
 
 // Codes
 pub const C_OK: &str = "NE89Y4F1";
@@ -93,7 +100,7 @@ pub const C_INVALID_STATE: &str = "Q1HAD2Y3";
 pub const C_BACKEND_ERROR: &str = "HSWRMK7L";
 
 /// Version du registre. Incrémentée à chaque ajout d'identifiant ; documentée dans acs/REGISTRY.md.
-pub const REGISTRY_VERSION: u32 = 9;
+pub const REGISTRY_VERSION: u32 = 10;
 
 /// Tous les identifiants, pour les tests de format et d'unicité.
 pub const ALL: &[(&str, &str)] = &[
@@ -182,6 +189,13 @@ pub const ALL: &[(&str, &str)] = &[
     ("F_SESSIONS", F_SESSIONS),
     ("F_LAST_LAUNCH_AT", F_LAST_LAUNCH_AT),
     ("F_LAST_END_AT", F_LAST_END_AT),
+    ("OP_LUTRIS_GAME_CONFIG", OP_LUTRIS_GAME_CONFIG),
+    ("OP_LUTRIS_GAME_CONFIG_SET", OP_LUTRIS_GAME_CONFIG_SET),
+    ("OP_LUTRIS_GAME_RENAME", OP_LUTRIS_GAME_RENAME),
+    ("F_SECTION", F_SECTION),
+    ("F_CONFIG_KEY", F_CONFIG_KEY),
+    ("F_CONFIG_VALUE", F_CONFIG_VALUE),
+    ("F_SECTIONS", F_SECTIONS),
 ];
 
 #[cfg(test)]
@@ -200,6 +214,6 @@ mod tests {
 
     #[test]
     fn nombre_d_identifiants() {
-        assert_eq!(ALL.len(), 85);
+        assert_eq!(ALL.len(), 92);
     }
 }

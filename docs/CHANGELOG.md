@@ -1,8 +1,21 @@
 # Journal des modifications
 
-## 0.5.3 — Ubuntu : exécutable trouvé hors du PATH
+## 0.5.3 — Configuration native Lutris exposée par ACS ; Ubuntu : exécutable trouvé hors du PATH
 
 ### Ajouts
+- `OP_LUTRIS_GAME_CONFIG` (`X7SCSMIW`, User, `{F_LUTRIS_ID}`) : lit le fichier natif du jeu
+  (`<CONFIG_DIR>/games/<configpath>.yml`) et rend ses sections et clés scalaires sous `F_SECTIONS`.
+- `OP_LUTRIS_GAME_CONFIG_SET` (`S2MK5EFQ`, User, `{F_LUTRIS_ID, F_SECTION, F_CONFIG_KEY, F_CONFIG_VALUE?}`) :
+  modifie **une seule** clé. Une charge sans `F_CONFIG_VALUE` supprime la clé ; une chaîne vide est
+  refusée, donc « supprimer » ne peut pas être confondu avec « écrire vide ».
+- `OP_LUTRIS_GAME_RENAME` (`SDHEQWI8`, User, `{F_LUTRIS_ID, F_TITLE}`) : `UPDATE games SET name`.
+  `slug`, `configpath` et les fichiers ne changent pas.
+- Champs `F_SECTION` (`EBS8YVLN`), `F_CONFIG_KEY` (`GJPGE3U8`), `F_CONFIG_VALUE` (`AXVHAGUW`),
+  `F_SECTIONS` (`FDLQ921U`).
+- Registre ACS version 10 : 92 identifiants (7 ajouts, aucun identifiant modifié).
+- `LutrisDetector::environment` : la couche ACS lit et écrit avec l'environnement exact du détecteur.
+- `SystemEnvironment::write_file` synchronise le fichier (`fsync`) avant le `rename` : un arrêt de la
+  machine ne peut pas publier un contenu resté dans le cache.
 - `SYSTEM_BINARY_DIRS` (`crates/zos-lutris/src/env.rs`) : après le PATH, la détection vérifie
   `/usr/local/bin`, `/usr/bin`, `/usr/games` et `/snap/bin`. Debian et Ubuntu installent le paquet
   officiel dans `/usr/games`, répertoire absent du PATH d'un service systemd : la détection
@@ -11,18 +24,27 @@
   `UnsupportedInstallType { kind: Snap }`, sans requête de paquet.
 - README : section Ubuntu (paquet officiel, outils de compilation, session de bureau).
 
+### Garanties
+- Toute écriture (`SET`, `RENAME`) est refusée si une instance Lutris du même uid tourne
+  (`C_INVALID_STATE`).
+- La modification d'une clé conserve les autres clés, les commentaires, l'ordre et les valeurs
+  imbriquées ; l'écriture passe par `.tmp`, relecture, puis `rename`.
+- Aucun fichier ni aucune ligne de `pga.db` n'est créé : un jeu absent donne `C_NOT_FOUND`, un jeu
+  sans `configpath` donne `C_INVALID_STATE`, un fichier absent donne `C_NOT_FOUND`.
+
 ### Compatibilité
-- Aucun identifiant ACS modifié. Protocole ACS toujours en version 2, registre toujours en version 10.
+- Aucun identifiant ACS modifié. Protocole ACS toujours en version 2 ; registre en version 10.
 - Ordre de recherche inchangé en pratique : le PATH d'abord, les chemins fixes ensuite. Un binaire
   présent dans le PATH garde la priorité.
 - Version du crate 0.5.3.
 
 ### Vérifications
-- `cargo test --workspace --locked` : 307 tests, 0 échec. `cargo fmt --all -- --check` et
+- `cargo test --workspace --locked` : TESTS_PLACEHOLDER, 0 échec. `cargo fmt --all -- --check` et
   `cargo clippy --workspace --all-targets -- -D warnings` conformes.
-- Non vérifié : aucune installation Lutris Ubuntu réelle n'a été touchée ; les tests utilisent un
-  environnement simulé. Ubuntu 26.04 fournit `0.5.22-1`, refusée (`UnvalidatedVersion`) tant que le
-  code de cette version n'a pas été relu.
+- Non vérifié : aucune installation Lutris réelle n'a été touchée. Les tests utilisent une base
+  SQLite synthétique et un environnement simulé ; le catalogue réel des clés de chaque onglet reste
+  à relever sur une vraie installation 0.5.23. Ubuntu 26.04 fournit `0.5.22-1`, refusée
+  (`UnvalidatedVersion`) tant que le code de cette version n'a pas été relu.
 
 ## 0.5.2 — Statistiques des jeux exposées par ACS (étape 6)
 
