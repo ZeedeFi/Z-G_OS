@@ -581,7 +581,28 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Vrai si `candidate` est la racine ou l'un de ses descendants d'après les `PPid` de `/proc`.
+    /// La remontée s'arrête sur un cycle pour ne jamais boucler sur une lecture incohérente.
+    fn is_self_or_descendant(table: &ProcTable, root: u32, candidate: u32) -> bool {
+        let mut current = Some(candidate);
+        let mut seen = BTreeSet::new();
+        while let Some(pid) = current {
+            if pid == root {
+                return true;
+            }
+            if !seen.insert(pid) {
+                return false;
+            }
+            current = table.info(pid).and_then(|info| info.parent);
+        }
+        false
+    }
+
     /// Vérification sur le vrai `/proc` : un processus enfant porteur de l'ancre est retrouvé.
+    ///
+    /// Le shell est forcé de créer un fils (`sleep 30 & wait`) : le test ne dépend ainsi pas de
+    /// l'optimisation `exec` propre à tel ou tel `/bin/sh`. Ce fils hérite de l'ancre, exactement
+    /// comme la commande de jeu lancée par Lutris.
     #[test]
     fn ancres_reelles_sur_proc() {
         use std::os::unix::process::CommandExt;
@@ -592,10 +613,10 @@ mod tests {
         let table = ProcTable::system();
         let me = std::process::id();
         let uid = table.uid_of(me).expect("uid du processus courant lisible");
-        let uuid = format!("zos-test-{}-{}", std::process::id(), me);
+        let uuid = format!("zos-test-{me}-{me}");
         let mut child = Command::new("/bin/sh")
             .arg("-c")
-            .arg("sleep 30")
+            .arg("sleep 30 & wait")
             .env(UUID_ENV, &uuid)
             .process_group(0)
             .stdin(Stdio::null())
@@ -607,20 +628,76 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut found = Vec::new();
+        let mut inherited = false;
         while Instant::now() < deadline {
             found = table.pids_with_uuid(&uuid, uid);
-            if !found.is_empty() {
+            inherited = found
+                .iter()
+                .any(|p| *p != pid && is_self_or_descendant(&table, pid, *p));
+            if found.contains(&pid) && inherited {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(found, vec![pid], "l'ancre doit être lue dans /proc");
+        // L'ancre est réellement lue dans /proc sur notre enfant...
+        assert!(
+            found.contains(&pid),
+            "l'ancre doit être lue dans /proc : {found:?}"
+        );
+        // ... et seulement sur notre enfant ou sa descendance : aucun processus étranger, même
+        // avec le même uid, ne doit porter cette ancre. L'assertion d'origine attendait un seul
+        // PID, ce qui supposait que /bin/sh fasse un `exec` au lieu de forker un fils héritier.
+        assert!(
+            found.iter().all(|p| is_self_or_descendant(&table, pid, *p)),
+            "ancre portée par un processus étranger : {found:?}"
+        );
         assert_eq!(table.uuid_in_tree(me, uid).as_deref(), Some(uuid.as_str()));
-        assert!(table
-            .instances(Path::new("/bin/sh"), uid, &[pid])
-            .is_empty());
+        assert_eq!(table.uuid_in_tree(pid, uid).as_deref(), Some(uuid.as_str()));
 
-        // Le descendant (le cas échéant) hérite de l'ancre : le groupe entier est arrêté.
+        // Le fils hérite de l'ancre : la détection doit le voir, lui aussi.
+        assert!(inherited, "le processus enfant doit hériter de l'ancre");
+        let descendants: Vec<u32> = table
+            .processes()
+            .into_iter()
+            .filter(|info| info.uid == uid && info.parent == Some(pid))
+            .map(|info| info.pid)
+            .collect();
+        assert!(!descendants.is_empty(), "le shell sonde doit avoir un fils");
+        for descendant in &descendants {
+            assert!(
+                found.contains(descendant),
+                "le fils hérite de l'ancre et doit être détecté : {descendant}"
+            );
+        }
+        // Détection d'instance : notre sonde doit être vue comme une instance `/bin/sh`, et
+        // l'exclusion de ses PID doit la faire disparaître. Les autres tests du binaire lancent
+        // aussi des scripts `/bin/sh` : l'assertion globale d'absence d'instance dépendait de
+        // l'ordre d'exécution des tests, pas d'une propriété du code. On borne donc le contrôle
+        // à notre propre descendance, ce qui vérifie détection et exclusion sans faux positif.
+        let seen = table.instances(Path::new("/bin/sh"), uid, &[]);
+        assert!(
+            seen.contains(&pid),
+            "notre sonde doit être détectée comme instance : {seen:?}"
+        );
+        let ours: Vec<u32> = seen
+            .iter()
+            .copied()
+            .filter(|p| is_self_or_descendant(&table, pid, *p))
+            .collect();
+        assert_eq!(
+            ours,
+            vec![pid],
+            "un seul shell dans notre descendance : {ours:?}"
+        );
+        let remaining = table.instances(Path::new("/bin/sh"), uid, &found);
+        assert!(
+            remaining
+                .iter()
+                .all(|p| !is_self_or_descendant(&table, pid, *p)),
+            "la sonde doit être exclue des instances : {remaining:?}"
+        );
+
+        // Le descendant hérite de l'ancre : le groupe entier est arrêté.
         let _ = nix::sys::signal::killpg(
             nix::unistd::Pid::from_raw(pid as i32),
             nix::sys::signal::Signal::SIGKILL,
