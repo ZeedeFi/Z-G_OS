@@ -4,7 +4,7 @@
 //! `co'cept beta final et magnifique fais par gemini.html` et seront affinées quand le concept
 //! définitif sera fourni.
 
-use eframe::egui::Color32;
+use eframe::egui::{Color32, FontFamily, FontId};
 
 /// Convertit `#RRGGBB` en couleur egui. Retourne le magenta en cas d'erreur : visible pendant
 /// le développement, jamais silencieusement noir.
@@ -101,6 +101,39 @@ pub fn success() -> Color32 {
 
 pub fn surface(rgb: (u8, u8, u8)) -> Color32 {
     Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, 184)
+}
+
+/// Graisses Source Sans 3 (voir `fonts::install`). `FontId::proportional` reste en Regular.
+pub fn font_light(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(crate::fonts::FAMILY_LIGHT.into()))
+}
+
+pub fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(crate::fonts::FAMILY_SEMIBOLD.into()))
+}
+
+pub fn font_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(crate::fonts::FAMILY_BOLD.into()))
+}
+
+/// Encre des voiles et vignettes (même teinte que `bg_base`, avec transparence au choix).
+pub fn ink(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(3, 5, 10, alpha)
+}
+
+/// Liseré fin des surfaces de verre (bord intérieur).
+pub fn hairline() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 255, 255, 40)
+}
+
+/// Reflet supérieur des surfaces de verre (arête éclairée).
+pub fn hairline_lit() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 255, 255, 72)
+}
+
+/// Verre des panneaux flottants (centre de contrôle, toasts).
+pub fn glass_panel() -> Color32 {
+    Color32::from_rgba_unmultiplied(14, 18, 28, 244)
 }
 
 /// Rayons, espacements et proportions du concept.

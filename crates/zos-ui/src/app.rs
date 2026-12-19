@@ -79,27 +79,25 @@ impl App for ZosApp {
                 })
                 .collect()
         });
-        if self.shot.is_none() {
-            for action in key_actions {
-                changed = true;
-                if self.console.handle(action, now) {
-                    self.closing = true;
-                }
+        for action in key_actions {
+            changed = true;
+            if self.console.handle(action, now) {
+                self.closing = true;
             }
-            while let Ok(message) = self.input_rx.try_recv() {
-                changed = true;
-                match message {
-                    InputMessage::Action(action) => {
-                        if self.console.handle(action, now) {
-                            self.closing = true;
-                        }
+        }
+        while let Ok(message) = self.input_rx.try_recv() {
+            changed = true;
+            match message {
+                InputMessage::Action(action) => {
+                    if self.console.handle(action, now) {
+                        self.closing = true;
                     }
-                    InputMessage::Gamepad(name) => {
-                        self.console.state_mut().status = format!("Manette : {name}");
-                    }
-                    InputMessage::Error(message) => {
-                        self.console.state_mut().status = message;
-                    }
+                }
+                InputMessage::Gamepad(name) => {
+                    self.console.state_mut().status = format!("Manette : {name}");
+                }
+                InputMessage::Error(message) => {
+                    self.console.state_mut().status = message;
                 }
             }
         }

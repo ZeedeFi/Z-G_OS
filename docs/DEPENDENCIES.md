@@ -48,3 +48,9 @@ Aucune nouvelle dépendance externe. `zos-lutris` n'utilise que la bibliothèque
 de la construction : aucune bibliothèque SQLite système n'est requise. Le crate n'est utilisé qu'en mode lecture
 seule et n'est pas exposé dans l'API publique du projet. `rusqlite` est aussi une dépendance de développement de
 `zos-modules`, pour créer les bases synthétiques des tests.
+
+## Ressources intégrées (zos-ui)
+
+| Nom | Version | Licence | Rôle | Fichiers |
+|---|---|---|---|---|
+| Source Sans 3 | 3.052R | SIL OFL 1.1 | Typographie de l'interface (Light, Regular, Semibold, Bold) | `crates/zos-ui/assets/fonts/` (texte de licence : `OFL.txt`) |

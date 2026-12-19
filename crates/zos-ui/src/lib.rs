@@ -9,6 +9,7 @@ pub mod art;
 pub mod audio;
 pub mod console;
 pub mod focus;
+pub mod fonts;
 pub mod icons;
 pub mod input;
 pub mod keyboard;

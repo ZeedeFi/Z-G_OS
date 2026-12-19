@@ -28,6 +28,14 @@ use crate::motion::{ease_out_cubic, Tween};
 use crate::theme;
 
 const RUNNERS: &[&str] = &["wine-ge-8-26", "proton-experimental", "linux-native"];
+const SETTINGS_HERO: &str = "setings heroes.png";
+const SETTINGS_ART: crate::model::ArtStyle = crate::model::ArtStyle {
+    c1: "#030811",
+    c2: "#073b5b",
+    c3: "#02060d",
+    accent: "#1681b8",
+    seed: 2.4,
+};
 
 /// Entrées du centre de contrôle minimaliste (barre d'icônes en bas de l'écran).
 const CONTROL_ITEMS: [&str; 5] = [
@@ -88,28 +96,38 @@ fn text_size(painter: &Painter, text: &str, size: f32) -> Vec2 {
         .size()
 }
 
+/// Mesure un texte dans une police précise (graisse comprise).
+fn text_size_font(painter: &Painter, text: &str, font: FontId) -> Vec2 {
+    painter
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+        .size()
+}
+
 fn truncate_to_width(painter: &Painter, text: &str, size: f32, max_width: f32) -> String {
-    if text_size(painter, text, size).x <= max_width {
+    truncate_to_width_font(painter, text, FontId::proportional(size), max_width)
+}
+
+fn truncate_to_width_font(painter: &Painter, text: &str, font: FontId, max_width: f32) -> String {
+    if text_size_font(painter, text, font.clone()).x <= max_width {
         return text.to_owned();
     }
     let mut result: String = text.chars().collect();
     while result.chars().count() > 1 {
         result.pop();
         let candidate = format!("{}…", result.trim_end());
-        if text_size(painter, &candidate, size).x <= max_width {
+        if text_size_font(painter, &candidate, font.clone()).x <= max_width {
             return candidate;
         }
     }
     "…".to_owned()
 }
 
-/// Coche / flèche du badge de jaquette.
-fn shift_index(_current: usize, target: usize) -> f32 {
-    if target == 0 {
-        0.0
-    } else {
-        (target - 1) as f32
-    }
+fn carousel_scroll_target(virtual_index: isize) -> f32 {
+    virtual_index as f32 - 1.0
+}
+
+fn next_carousel_index(current: usize, direction: isize, len: usize) -> usize {
+    (current as isize + direction).rem_euclid(len as isize) as usize
 }
 
 fn flat_index(section: usize, group: usize, entry: usize) -> usize {
@@ -249,6 +267,7 @@ pub struct ConsoleScreen {
     state: ConsoleState,
     audio: Box<dyn AudioEngine>,
     scroll: Tween,
+    carousel_position: isize,
     veil: Tween,
     veil_dir: f32,
     boot: Tween,
@@ -286,13 +305,14 @@ impl ConsoleScreen {
         let now = Instant::now();
         let mut boot = Tween::new(0.0, theme::BOOT_FADE);
         boot.to(1.0, now);
-        audio.start_bgm(Path::new("bgm_home.ogg"));
+        audio.start_bgm(Path::new("bgm_home.flac"));
         let state = ConsoleState::default();
         let last_status = state.status.clone();
         Self {
             state,
             audio,
-            scroll: Tween::new(0.0, 0.42),
+            scroll: Tween::new(carousel_scroll_target(0), 0.42),
+            carousel_position: 0,
             veil: Tween::new(0.0, theme::VEIL_DURATION),
             veil_dir: 1.0,
             boot,
@@ -348,7 +368,8 @@ impl ConsoleScreen {
         self.hold_boot = false;
         self.installed = GAMES.iter().map(|game| game.installed).collect();
         self.op_started = None;
-        self.scroll = Tween::new(0.0, 0.42);
+        self.carousel_position = 0;
+        self.scroll = Tween::new(carousel_scroll_target(0), 0.42);
         self.veil = Tween::new(1.0, theme::VEIL_DURATION);
         self.veil_dir = 1.0;
         self.boot_started = None;
@@ -387,24 +408,28 @@ impl ConsoleScreen {
             }
             "hero-fade" => {
                 self.state.game_index = 1;
-                self.scroll = Tween::new(shift_index(0, 1), 0.42);
+                self.carousel_position = 1;
+                self.scroll = Tween::new(carousel_scroll_target(1), 0.42);
                 self.hero_prev = Some(GAMES[0].media.hero);
                 self.hero_fade = Tween::new(0.5, HERO_CROSSFADE_SECS);
             }
             "games2" => {
                 self.state.game_index = 2;
-                self.scroll = Tween::new(shift_index(0, 2), 0.42);
+                self.carousel_position = 2;
+                self.scroll = Tween::new(carousel_scroll_target(2), 0.42);
             }
             "media" => self.state.tab = Tab::Media,
             "media2" => {
                 self.state.tab = Tab::Media;
                 self.state.media_index = 1;
-                self.scroll = Tween::new(shift_index(0, 1), 0.42);
+                self.carousel_position = 1;
+                self.scroll = Tween::new(carousel_scroll_target(1), 0.42);
             }
             "media3" => {
                 self.state.tab = Tab::Media;
                 self.state.media_index = 2;
-                self.scroll = Tween::new(shift_index(0, 2), 0.42);
+                self.carousel_position = 2;
+                self.scroll = Tween::new(carousel_scroll_target(2), 0.42);
             }
             "library" => self.state.tab = Tab::Library,
             "settings" => {
@@ -510,7 +535,7 @@ impl ConsoleScreen {
         self.state.layer = Layer::Welcome;
         self.boot_started = None;
         self.welcome_started = Some(now);
-        self.audio.play(Sfx::OpenHome);
+        self.audio.play(Sfx::Welcome);
     }
 
     fn finish_welcome(&mut self, now: Instant) {
@@ -521,7 +546,16 @@ impl ConsoleScreen {
         self.welcome_started = None;
         self.toast_text = WELCOME_LOGIN_TOAST.to_owned();
         self.toast_until = Some(now + Duration::from_millis(3200));
-        self.audio.play(Sfx::InfoToast);
+        self.audio.play(Sfx::Notification);
+    }
+
+    fn finish_launch(&mut self) {
+        if self.state.layer != Layer::Launch {
+            return;
+        }
+        self.state.layer = Layer::Home;
+        self.launch_started = None;
+        self.audio.play(Sfx::Cancel);
     }
 
     fn welcome_progress(&self, now: Instant) -> Option<f32> {
@@ -585,14 +619,14 @@ impl ConsoleScreen {
             let old_hero = prev_state.and_then(|path| self.media.hero(ctx, path));
             match (current_hero.as_ref(), old_hero.as_ref()) {
                 (Some(cur), Some(old)) => {
-                    media::paint_hero_crossfade(painter, bounds, Some(old), cur, mix);
+                    media::paint_hero_crossfade(painter, bounds, Some(old), cur, mix, true);
                     if dim {
                         media::paint_hero_dim(painter, bounds);
                     }
                 }
                 (Some(cur), None) if prev_state.is_some() => {
                     // Ancien héros indisponible : on affiche directement le nouveau.
-                    media::paint_hero(painter, bounds, cur);
+                    media::paint_hero(painter, bounds, cur, true);
                     if dim {
                         media::paint_hero_dim(painter, bounds);
                     }
@@ -600,7 +634,7 @@ impl ConsoleScreen {
                 (Some(cur), None) => {
                     // Fondu depuis l'ancien fond procédural vers le nouveau héros.
                     art::paint_backdrop(painter, bounds, style, phase, false);
-                    media::paint_hero_alpha(painter, bounds, cur, mix);
+                    media::paint_hero_alpha(painter, bounds, cur, mix, true);
                     if dim {
                         media::paint_hero_dim(painter, bounds);
                     }
@@ -608,7 +642,7 @@ impl ConsoleScreen {
                 (None, Some(old)) => {
                     // Nouvelle cible sans héros : l'ancien héros s'efface sur le fond procédural.
                     art::paint_backdrop(painter, bounds, style, phase, false);
-                    media::paint_hero_alpha(painter, bounds, old, 1.0 - mix);
+                    media::paint_hero_alpha(painter, bounds, old, 1.0 - mix, true);
                     if dim {
                         media::paint_hero_dim(painter, bounds);
                     }
@@ -620,25 +654,13 @@ impl ConsoleScreen {
             return;
         }
         if let Some(hero) = &current_hero {
-            media::paint_hero(painter, bounds, hero);
+            media::paint_hero(painter, bounds, hero, true);
             if dim {
                 media::paint_hero_dim(painter, bounds);
             }
         } else {
             art::paint_backdrop(painter, bounds, style, phase, dim);
         }
-    }
-
-    fn start_boot(&mut self, now: Instant) {
-        self.state.layer = Layer::Boot;
-        self.hero_prev = None;
-        self.boot = Tween::new(0.0, theme::BOOT_FADE);
-        self.boot.to(1.0, now);
-        self.boot_started = Some(now);
-        self.welcome_started = None;
-        self.hold_boot = false;
-        self.popover = None;
-        self.audio.play(Sfx::Open);
     }
 
     fn start_veil(&mut self, now: Instant, dir: f32) {
@@ -659,6 +681,17 @@ impl ConsoleScreen {
         let previous_hero = self.current_media().hero;
         self.popover = None;
         self.state.tab = tab;
+        match tab {
+            Tab::Games => {
+                self.carousel_position = self.state.game_index as isize;
+                self.scroll = Tween::new(carousel_scroll_target(self.carousel_position), 0.42);
+            }
+            Tab::Media => {
+                self.carousel_position = self.state.media_index as isize;
+                self.scroll = Tween::new(carousel_scroll_target(self.carousel_position), 0.42);
+            }
+            _ => {}
+        }
         self.state.settings_open = false;
         self.state.settings_focus_right = false;
         self.state.settings_group_index = 0;
@@ -666,25 +699,27 @@ impl ConsoleScreen {
         self.begin_hero_transition(previous_hero, now);
         self.start_veil(now, if new >= old { 1.0 } else { -1.0 });
         self.state.status = format!("Onglet : {}", tab.label());
-        self.audio.play(Sfx::Open);
+        self.audio.play(Sfx::ChangePanel);
     }
 
     fn step_carousel(&mut self, games: bool, direction: isize, now: Instant) {
-        let len = if games { GAMES.len() } else { MEDIA.len() } as isize;
+        let len = if games { GAMES.len() } else { MEDIA.len() };
         let current = if games {
             self.state.game_index
         } else {
             self.state.media_index
-        } as isize;
-        let next = (current + direction).rem_euclid(len) as usize;
+        };
+        let next = next_carousel_index(current, direction, len);
         let previous_hero = self.current_media().hero;
         if games {
             self.state.game_index = next;
         } else {
             self.state.media_index = next;
         }
+        self.carousel_position = self.carousel_position.saturating_add(direction);
         self.begin_hero_transition(previous_hero, now);
-        self.scroll.to(shift_index(0, next), now);
+        self.scroll
+            .to(carousel_scroll_target(self.carousel_position), now);
         self.start_veil(now, direction as f32);
         self.audio.play(Sfx::FocusMove);
     }
@@ -714,7 +749,7 @@ impl ConsoleScreen {
             }
             Tab::Library => {
                 self.state.status = "Bibliothèque : lecture seule (pga.db)".to_owned();
-                self.audio.play(Sfx::Tick);
+                self.audio.play(Sfx::Notification);
             }
             Tab::Settings => self.handle_settings_confirm(),
         }
@@ -747,7 +782,7 @@ impl ConsoleScreen {
         self.state.layer = Layer::Drawer;
         self.drawer_started = Some(now);
         self.op_started = None;
-        self.audio.play(Sfx::OpenHome);
+        self.audio.play(Sfx::OpenOptionMenu);
     }
 
     fn drawer_activate(&mut self, now: Instant) {
@@ -780,7 +815,7 @@ impl ConsoleScreen {
             self.state.drawer.progress = 0.0;
             self.op_started = None;
             self.state.status = "Installation annulée (revert)".to_owned();
-            self.audio.play(Sfx::DialogNo);
+            self.audio.play(Sfx::Cancel);
             return;
         }
         let index = self.state.game_index.min(GAMES.len() - 1);
@@ -792,7 +827,7 @@ impl ConsoleScreen {
             self.state.drawer.progress = 0.0;
             self.op_started = Some(now);
             self.state.status = "Installation via le pont...".to_owned();
-            self.audio.play(Sfx::Confirm);
+            self.audio.play(Sfx::DialogOpen);
         }
     }
 
@@ -815,7 +850,7 @@ impl ConsoleScreen {
             self.state.drawer.progress = 0.0;
             self.op_started = None;
             self.state.status = format!("{} installé", GAMES[index].title);
-            self.audio.play(Sfx::InfoToast);
+            self.audio.play(Sfx::Notification);
             return false;
         }
         true
@@ -868,11 +903,11 @@ impl ConsoleScreen {
             Action::Accept => self.drawer_activate(now),
             Action::Back => {
                 self.state.layer = Layer::Home;
-                self.audio.play(Sfx::Back);
+                self.audio.play(Sfx::CloseOptionMenu);
             }
             Action::Start => {
                 self.state.layer = Layer::Home;
-                self.audio.play(Sfx::DialogNo);
+                self.audio.play(Sfx::CloseOptionMenu);
             }
             _ => {}
         }
@@ -939,7 +974,7 @@ impl ConsoleScreen {
             }
             Action::Back | Action::Left => {
                 self.popover = None;
-                self.audio.play(Sfx::Back);
+                self.audio.play(Sfx::CloseOptionMenu);
             }
             _ => {}
         }
@@ -955,7 +990,7 @@ impl ConsoleScreen {
         self.popover = None;
         let label = SETTINGS_SECTIONS[self.state.settings_index].label;
         self.state.status = format!("Réglages : {label}");
-        self.audio.play(Sfx::Open);
+        self.audio.play(Sfx::ChangePanelAlt);
     }
 
     fn handle_settings_confirm(&mut self) {
@@ -977,7 +1012,7 @@ impl ConsoleScreen {
         let item = &entries[entry];
         if item.options.is_empty() {
             self.state.status = format!("{} : {}", item.label, item.value);
-            self.audio.play(Sfx::Tick);
+            self.audio.play(Sfx::DialogNeutral);
         } else {
             let flat = flat_index(section, group, entry);
             let current = self
@@ -1041,7 +1076,7 @@ impl ConsoleScreen {
                     self.state.settings_open = false;
                     self.state.settings_focus_right = false;
                     self.popover = None;
-                    self.audio.play(Sfx::Back);
+                    self.audio.play(Sfx::CloseOptionMenu);
                 }
                 _ => {}
             }
@@ -1074,9 +1109,9 @@ impl ConsoleScreen {
             self.state.settings_open = false;
             self.state.settings_focus_right = false;
             self.popover = None;
-            self.audio.play(Sfx::Back);
+            self.audio.play(Sfx::CloseOptionMenu);
         } else {
-            self.audio.play(Sfx::DialogNo);
+            self.audio.play(Sfx::Cancel);
         }
     }
 
@@ -1090,7 +1125,7 @@ impl ConsoleScreen {
             self.state.layer = Layer::Home;
             self.standby_started = None;
             self.audio.play(Sfx::SwitchOn);
-            self.audio.start_bgm(Path::new("bgm_home.ogg"));
+            self.audio.start_bgm(Path::new("bgm_home.flac"));
             return false;
         }
         match self.state.layer {
@@ -1111,8 +1146,7 @@ impl ConsoleScreen {
             Layer::Drawer => return self.handle_drawer(action, now),
             Layer::Launch => {
                 if matches!(action, Action::Back | Action::Accept) {
-                    self.state.layer = Layer::Home;
-                    self.audio.play(Sfx::Back);
+                    self.finish_launch();
                 }
                 return false;
             }
@@ -1170,7 +1204,7 @@ impl ConsoleScreen {
                 Tab::Settings => self.handle_settings_back(),
                 _ => {
                     self.state.status = "Retour".to_owned();
-                    self.audio.play(Sfx::Back);
+                    self.audio.play(Sfx::Cancel);
                 }
             },
             Action::Details => {
@@ -1287,7 +1321,7 @@ impl ConsoleScreen {
             }
             Action::Accept => match self.control_focus {
                 CC_HOME => self.close_control(),
-                CC_DOWNLOADS => self.audio.play(Sfx::Tick),
+                CC_DOWNLOADS => self.audio.play(Sfx::Notification),
                 CC_ACCOUNT => self.cycle_account(),
                 CC_SOUND => self.toggle_mute(),
                 CC_POWER => {
@@ -1347,6 +1381,41 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 fn paint_strong_glass(painter: &Painter, rect: Rect, radius: CornerRadius) {
     painter.rect_filled(rect, radius, theme::surface_glass_strong());
     painter.rect_filled(rect, radius, rgba(9, 13, 22, 184));
+    // Reflet de verre : voile clair qui s'éteint vers le bas, puis arête éclairée en haut.
+    let sheen_h = (rect.height() * 0.30).min(220.0);
+    art::gradient_vertical(
+        painter,
+        Rect::from_min_size(rect.min, Vec2::new(rect.width(), sheen_h)),
+        rgba(255, 255, 255, 12),
+        rgba(255, 255, 255, 0),
+    );
+    painter.hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        Stroke::new(1.0, theme::hairline_lit()),
+    );
+}
+
+/// Vignettage de la scène : pied de page sombre (lisibilité du dock) et bord gauche adouci
+/// (lisibilité des titres), pour que le héros respire sans jamais noyer le texte.
+fn paint_vignette(painter: &Painter, full: Rect) {
+    let bottom = Rect::from_min_max(
+        egui::pos2(full.left(), full.bottom() - full.height() * 0.34),
+        full.max,
+    );
+    art::gradient_vertical(painter, bottom, theme::ink(0), theme::ink(150));
+    let left = Rect::from_min_max(
+        full.min,
+        egui::pos2(full.left() + full.width() * 0.30, full.bottom()),
+    );
+    art::gradient_quad(
+        painter,
+        left,
+        theme::ink(90),
+        theme::ink(0),
+        theme::ink(90),
+        theme::ink(0),
+    );
 }
 
 /// Ombre/glow doux grâce au flou natif des rectangles d'epaint (`blur_width`).
@@ -1367,39 +1436,48 @@ fn pill_radius(height: f32) -> CornerRadius {
 }
 
 fn ghost_pill_size(painter: &Painter, label: &str, size: f32) -> Vec2 {
-    let s = text_size(painter, label, size);
-    Vec2::new(s.x + 28.0, s.y + 12.0)
+    let s = text_size_font(painter, label, theme::font_semibold(size));
+    Vec2::new(s.x + 30.0, s.y + 13.0)
 }
 
 fn paint_ghost_pill(painter: &Painter, rect: Rect, label: &str, size: f32, hovered: bool) {
     let radius = pill_radius(rect.height());
     let fill = if hovered {
-        rgba(255, 255, 255, 41)
+        rgba(255, 255, 255, 46)
     } else {
-        rgba(255, 255, 255, 18)
+        rgba(255, 255, 255, 20)
     };
     let border = if hovered {
-        rgba(255, 255, 255, 107)
+        rgba(255, 255, 255, 120)
     } else {
-        rgba(255, 255, 255, 41)
+        rgba(255, 255, 255, 44)
     };
     painter.rect_filled(rect, radius, fill);
     painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+    // Arête éclairée : un reflet fin sous le bord supérieur.
+    painter.hline(
+        rect.x_range().shrink(rect.height() * 0.5),
+        rect.top() + 1.0,
+        Stroke::new(1.0, rgba(255, 255, 255, if hovered { 96 } else { 54 })),
+    );
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(size),
+        theme::font_semibold(size),
         theme::text_primary(),
     );
 }
 
 fn primary_button_size(painter: &Painter, label: &str) -> Vec2 {
-    let s = text_size(painter, label, 13.76);
-    Vec2::new(s.x + 44.0, s.y + 14.0)
+    let s = text_size_font(painter, label, theme::font_semibold(14.4));
+    Vec2::new(s.x + 52.0, s.y + 18.0)
 }
 
 /// Bouton principal blanc (`btn-play-ps5`) : halo pulsé, reflet bleu qui balaie, texte sombre.
+///
+/// Le corps est un dégradé blanc nacré vers un bleu glacé ; le reflet est calculé dans le
+/// dégradé lui-même, donc il épouse parfaitement la forme de la pilule (aucun débordement).
 fn paint_primary_button(
     painter: &Painter,
     rect: Rect,
@@ -1418,98 +1496,103 @@ fn paint_primary_button(
     if ambient {
         let phase = (t / 2.8).fract();
         let spread = phase * 14.0;
-        let alpha = ((1.0 - phase) * 0.5 * 255.0) as u8;
+        let alpha = ((1.0 - phase) * 0.34 * 255.0) as u8;
         painter.rect_stroke(
             rect.expand(spread),
             pill_radius(rect.height() + spread * 2.0),
-            Stroke::new(2.0, rgba(255, 255, 255, alpha)),
+            Stroke::new(1.5, rgba(255, 255, 255, alpha)),
             StrokeKind::Middle,
         );
     }
-    // box-shadow blanc : 0 6px 22px rgba(255,255,255,.22), renforcé au survol.
+    // Halo blanc diffus + ombre de contact, renforcés au survol.
     let glow_color = if hovered {
-        rgba(255, 255, 255, 92)
+        rgba(255, 255, 255, 84)
     } else {
-        rgba(255, 255, 255, 56)
+        rgba(255, 255, 255, 46)
     };
-    let glow_blur = if hovered { 28.0 } else { 22.0 };
+    let glow_blur = if hovered { 30.0 } else { 24.0 };
     paint_soft_shadow(
         painter,
-        rect.translate(Vec2::new(0.0, if hovered { 8.0 } else { 6.0 })),
+        rect.translate(Vec2::new(0.0, if hovered { 9.0 } else { 7.0 })),
         radius,
         glow_color,
         glow_blur,
     );
-    painter.rect_filled(rect, radius, Color32::WHITE);
+    paint_soft_shadow(
+        painter,
+        rect.translate(Vec2::new(0.0, 3.0)),
+        radius,
+        rgba(0, 0, 0, 70),
+        8.0,
+    );
 
-    let clip = painter.with_clip_rect(rect);
     let phase = (t / 3.8).fract();
-    let q = ((phase / 0.55).min(1.0)) * 2.0 - 1.0;
-    let cx = rect.center().x + q * rect.width() * 0.95;
-    let band = rect.width() * 0.35;
-    let tilt = rect.height() * 0.5;
-    let pts = vec![
-        egui::pos2(cx - band + tilt, rect.top()),
-        egui::pos2(cx + band + tilt, rect.top()),
-        egui::pos2(cx + band - tilt, rect.bottom()),
-        egui::pos2(cx - band - tilt, rect.bottom()),
-    ];
-    clip.add(egui::Shape::convex_polygon(
-        pts,
-        rgba(59, 130, 246, 90),
-        Stroke::NONE,
-    ));
+    let sweeping = phase <= 0.55;
+    let q = (phase / 0.55).min(1.0) * 2.0 - 1.0;
+    let band_center = rect.center().x + q * rect.width() * 0.95;
+    let band_half = rect.width() * 0.35;
+    let mid_y = rect.center().y;
+    let top = rect.top();
+    let height = rect.height().max(1.0);
+    art::rounded_gradient(painter, rect, rect.height() * 0.5, 20, |pos| {
+        let f = ((pos.y - top) / height).clamp(0.0, 1.0);
+        let base = theme::mix(Color32::WHITE, rgba(212, 224, 245, 255), f);
+        if !sweeping {
+            return base;
+        }
+        // Bande inclinée à 45° : l'intensité retombe en douceur de part et d'autre.
+        let d = ((pos.x + (pos.y - mid_y) - band_center).abs() / band_half).clamp(0.0, 1.0);
+        let k = (1.0 - d) * (1.0 - d) * 0.30;
+        theme::mix(base, rgba(59, 130, 246, 255), k)
+    });
 
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(13.76),
+        theme::font_semibold(14.4),
         theme::dark_text(),
     );
 }
 
-/// Contour de focus officiel PS5 : liseré lumineux haut/bas et dégradé horizontal discret.
+/// Contour de focus officiel PS5 : halo diffus, liseré lumineux haut/bas et dégradé horizontal.
 fn paint_focus_row(painter: &Painter, rect: Rect) {
-    let mid_x = rect.center().x;
-    painter.rect_filled(rect, CornerRadius::ZERO, rgba(255, 255, 255, 10));
+    let radius = CornerRadius::same(10);
+    paint_soft_shadow(painter, rect, radius, rgba(255, 255, 255, 12), 20.0);
+    painter.rect_filled(rect, radius, rgba(255, 255, 255, 10));
+    let inner = rect.shrink2(Vec2::new(5.0, 1.0));
+    let mid_x = inner.center().x;
     art::gradient_quad(
         painter,
-        Rect::from_min_max(rect.min, egui::pos2(mid_x, rect.max.y)),
-        rgba(255, 255, 255, 10),
-        rgba(255, 255, 255, 31),
-        rgba(255, 255, 255, 10),
-        rgba(255, 255, 255, 31),
+        Rect::from_min_max(inner.min, egui::pos2(mid_x, inner.max.y)),
+        rgba(255, 255, 255, 8),
+        rgba(255, 255, 255, 28),
+        rgba(255, 255, 255, 8),
+        rgba(255, 255, 255, 28),
     );
     art::gradient_quad(
         painter,
-        Rect::from_min_max(egui::pos2(mid_x, rect.min.y), rect.max),
-        rgba(255, 255, 255, 31),
-        rgba(255, 255, 255, 10),
-        rgba(255, 255, 255, 31),
-        rgba(255, 255, 255, 10),
+        Rect::from_min_max(egui::pos2(mid_x, inner.min.y), inner.max),
+        rgba(255, 255, 255, 28),
+        rgba(255, 255, 255, 8),
+        rgba(255, 255, 255, 28),
+        rgba(255, 255, 255, 8),
     );
     painter.rect_stroke(
         rect,
-        CornerRadius::ZERO,
-        Stroke::new(1.0, rgba(255, 255, 255, 184)),
+        radius,
+        Stroke::new(1.0, rgba(255, 255, 255, 170)),
         StrokeKind::Inside,
     );
     painter.hline(
-        rect.x_range(),
+        rect.x_range().shrink(10.0),
         rect.top() + 1.0,
         Stroke::new(1.0, rgba(255, 255, 255, 217)),
     );
     painter.hline(
-        rect.x_range(),
+        rect.x_range().shrink(10.0),
         rect.bottom() - 1.0,
         Stroke::new(1.0, rgba(255, 255, 255, 217)),
-    );
-    painter.rect_stroke(
-        rect.expand(2.0),
-        CornerRadius::ZERO,
-        Stroke::new(4.0, rgba(255, 255, 255, 10)),
-        StrokeKind::Middle,
     );
 }
 
@@ -1663,6 +1746,7 @@ impl ConsoleScreen {
     fn current_art(&self) -> crate::model::ArtStyle {
         match self.state.tab {
             Tab::Media => MEDIA[self.state.media_index.min(MEDIA.len() - 1)].art,
+            Tab::Settings => SETTINGS_ART,
             _ => GAMES[self.state.game_index.min(GAMES.len() - 1)].art,
         }
     }
@@ -1670,6 +1754,7 @@ impl ConsoleScreen {
     fn current_media(&self) -> MediaImages {
         match self.state.tab {
             Tab::Media => MEDIA[self.state.media_index.min(MEDIA.len() - 1)].media,
+            Tab::Settings => MediaImages::new(None, Some(SETTINGS_HERO), None),
             _ => GAMES[self.state.game_index.min(GAMES.len() - 1)].media,
         }
     }
@@ -1702,6 +1787,7 @@ impl ConsoleScreen {
         let painter = ui.painter().clone();
         self.paint_background(ui.ctx(), &painter, full, now, style, phase, dim);
         media::paint_top_scrim(&painter, full);
+        paint_vignette(&painter, full);
 
         let receded = matches!(self.state.layer, Layer::Drawer | Layer::Control);
         if self.state.layer == Layer::Welcome {
@@ -1800,59 +1886,27 @@ impl ConsoleScreen {
         }
     }
 
-    fn paint_bumper(&self, painter: &Painter, x: f32, mid_y: f32, label: &str, t: f32) -> f32 {
-        let size = 11.2;
-        let sz = text_size(painter, label, size);
-        let rect = Rect::from_min_size(
-            egui::pos2(x, mid_y - (sz.y + 4.0) * 0.5),
-            Vec2::new(sz.x + 14.0, sz.y + 4.0),
-        );
-        let pulse = if self.state.ambient {
-            (0.5 + 0.5 * (t * TAU / 4.0 - PI / 2.0).sin()).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let border_alpha = (36.0 + (0.5 - 0.14) * 255.0 * pulse).clamp(0.0, 255.0) as u8;
-        let text_color = theme::mix(theme::text_muted(), Color32::WHITE, pulse * 0.9);
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(6),
-            Stroke::new(1.0, rgba(255, 255, 255, border_alpha)),
-            StrokeKind::Inside,
-        );
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(size),
-            text_color,
-        );
-        rect.right()
-    }
-
     fn paint_top_bar(
         &mut self,
         ui: &mut egui::Ui,
         painter: &Painter,
         full: Rect,
         now: Instant,
-        t: f32,
+        _t: f32,
     ) {
         let w = full.width();
         let ex = edge_x(w);
         let mid_y = 74.0 * 0.5;
 
         let mut clicked_tab: Option<Tab> = None;
-        let mut clicked_intro = false;
-        let mut clicked_son = false;
 
         // Navigation gauche
         let mut x = ex;
-        x = self.paint_bumper(painter, x, mid_y, "Q / L1", t) + 30.0;
         let tab_size = 16.96;
         for tab in Tab::ALL {
             let active = self.state.tab == tab;
-            let sz = text_size(painter, tab.label(), tab_size);
+            // Mesure en semi-gras pour les deux états : la barre ne « saute » pas au changement d'onglet.
+            let sz = text_size_font(painter, tab.label(), theme::font_semibold(tab_size));
             let rect = Rect::from_min_size(
                 egui::pos2(x, mid_y - sz.y * 0.5 - 8.0),
                 Vec2::new(sz.x + 4.0, sz.y + 16.0),
@@ -1866,7 +1920,11 @@ impl ConsoleScreen {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 tab.label(),
-                FontId::proportional(tab_size),
+                if active {
+                    theme::font_semibold(tab_size)
+                } else {
+                    FontId::proportional(tab_size)
+                },
                 color,
             );
             if active {
@@ -1874,12 +1932,22 @@ impl ConsoleScreen {
                     egui::pos2(rect.left() + 2.0, rect.bottom() + 1.0),
                     Vec2::new(sz.x, 2.0),
                 );
-                painter.rect_filled(
-                    line.expand2(Vec2::new(4.0, 4.0)),
+                // Lueur froide diffuse sous le soulignement, puis trait blanc → cyan.
+                paint_soft_shadow(
+                    painter,
+                    line.expand2(Vec2::new(6.0, 3.0)),
                     CornerRadius::same(4),
-                    rgba(255, 255, 255, 46),
+                    rgba(120, 200, 255, 70),
+                    14.0,
                 );
-                painter.rect_filled(line, CornerRadius::same(1), Color32::WHITE);
+                art::gradient_quad(
+                    painter,
+                    line,
+                    Color32::WHITE,
+                    theme::ps_cyan(),
+                    Color32::WHITE,
+                    theme::ps_cyan(),
+                );
             } else {
                 let response =
                     ui.interact(rect, ui.id().with(("zos-tab", tab.label())), Sense::click());
@@ -1903,7 +1971,6 @@ impl ConsoleScreen {
             }
             x = rect.right() + 30.0;
         }
-        self.paint_bumper(painter, x, mid_y, "E / R1", t);
 
         // Statut droit
         let mut rx = w - ex;
@@ -1911,70 +1978,46 @@ impl ConsoleScreen {
             egui::pos2(rx, mid_y),
             Align2::RIGHT_CENTER,
             &self.state.clock,
-            FontId::proportional(16.64),
+            theme::font_semibold(16.64),
             theme::text_primary(),
         );
         rx = clock_rect.left() - 14.0;
-
-        let son_label = if self.state.muted {
-            "Son : OFF"
+        let settings_rect = Rect::from_center_size(egui::pos2(rx - 16.0, mid_y), Vec2::splat(32.0));
+        let settings_response = ui.interact(
+            settings_rect,
+            ui.id().with("zos-settings-shortcut"),
+            Sense::click(),
+        );
+        let gear_fill = if settings_response.hovered() {
+            rgba(255, 255, 255, 28)
         } else {
-            "Son : ON"
+            rgba(255, 255, 255, 12)
         };
-        let son_size = ghost_pill_size(painter, son_label, 12.8);
-        let son_rect = Rect::from_min_size(
-            egui::pos2(rx - son_size.x, mid_y - son_size.y * 0.5),
-            son_size,
+        painter.circle_filled(settings_rect.center(), 16.0, gear_fill);
+        painter.circle_stroke(
+            settings_rect.center(),
+            15.5,
+            Stroke::new(
+                1.0,
+                rgba(
+                    255,
+                    255,
+                    255,
+                    if settings_response.hovered() { 96 } else { 36 },
+                ),
+            ),
         );
-        let son_response = ui.interact(son_rect, ui.id().with("zos-son"), Sense::click());
-        paint_ghost_pill(painter, son_rect, son_label, 12.8, son_response.hovered());
-        if son_response.clicked() {
-            clicked_son = true;
-        }
-        rx = son_rect.left() - 14.0;
-
-        let intro_label = "Intro PS5";
-        let intro_size = ghost_pill_size(painter, intro_label, 12.8);
-        let intro_rect = Rect::from_min_size(
-            egui::pos2(rx - intro_size.x, mid_y - intro_size.y * 0.5),
-            intro_size,
-        );
-        let intro_response = ui.interact(intro_rect, ui.id().with("zos-intro"), Sense::click());
-        paint_ghost_pill(
+        icons::paint_section_icon(
             painter,
-            intro_rect,
-            intro_label,
-            12.8,
-            intro_response.hovered(),
+            Rect::from_center_size(settings_rect.center(), Vec2::splat(18.0)),
+            5,
         );
-        if intro_response.clicked() {
-            clicked_intro = true;
+        if settings_response.clicked() {
+            clicked_tab = Some(Tab::Settings);
         }
-        rx = intro_rect.left() - 14.0;
-
-        painter.text(
-            egui::pos2(rx, mid_y),
-            Align2::RIGHT_CENTER,
-            "Manette",
-            FontId::proportional(14.08),
-            theme::text_secondary(),
-        );
 
         if let Some(tab) = clicked_tab {
             self.switch_tab(tab, now);
-        }
-        if clicked_intro {
-            self.start_boot(now);
-        }
-        if clicked_son {
-            self.state.muted = !self.state.muted;
-            self.audio.set_muted(self.state.muted);
-            self.state.status = if self.state.muted {
-                "Son : OFF".to_owned()
-            } else {
-                "Son : ON".to_owned()
-            };
-            self.play_toggle_sound(!self.state.muted);
         }
     }
 
@@ -2047,7 +2090,7 @@ impl ConsoleScreen {
         let chars: Vec<char> = "Z-G OS".chars().collect();
         let widths: Vec<f32> = chars
             .iter()
-            .map(|c| text_size(painter, &c.to_string(), base_size).x)
+            .map(|c| text_size_font(painter, &c.to_string(), theme::font_light(base_size)).x)
             .collect();
         let total: f32 =
             widths.iter().sum::<f32>() + spacing * (chars.len().saturating_sub(1)) as f32;
@@ -2074,7 +2117,7 @@ impl ConsoleScreen {
                 egui::pos2(x + width * 0.5, center.y),
                 Align2::CENTER_CENTER,
                 ch.to_string(),
-                FontId::proportional(base_size * scale),
+                theme::font_light(base_size * scale),
                 c,
             );
             x += width + spacing * scale;
@@ -2158,11 +2201,12 @@ impl ConsoleScreen {
             return;
         }
         let alpha = (remaining / 0.25).clamp(0.0, 1.0);
-        let size = 14.4;
+        let font = theme::font_semibold(14.4);
         let text = self.toast_text.clone();
-        let sz = text_size(painter, &text, size);
-        let pad_x = 20.0;
-        let width = sz.x + pad_x * 2.0;
+        let sz = text_size_font(painter, &text, font.clone());
+        let pad_x = 22.0;
+        let dot_gap = 18.0;
+        let width = sz.x + pad_x * 2.0 + dot_gap;
         let height = sz.y + 24.0;
         let ex = edge_x(full.width());
         let top = full.top() + 86.0 + (1.0 - alpha) * -8.0;
@@ -2170,19 +2214,44 @@ impl ConsoleScreen {
             egui::pos2(full.right() - ex - width, top),
             Vec2::new(width, height),
         );
-        let radius = CornerRadius::same(10);
-        painter.rect_filled(rect, radius, rgba(15, 20, 28, (0.94 * 255.0 * alpha) as u8));
+        let radius = pill_radius(height);
+        paint_soft_shadow(
+            painter,
+            rect.translate(Vec2::new(0.0, 8.0)),
+            radius,
+            rgba(0, 0, 0, (130.0 * alpha) as u8),
+            24.0,
+        );
+        painter.rect_filled(rect, radius, rgba(14, 19, 30, (0.95 * 255.0 * alpha) as u8));
         painter.rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0, rgba(255, 255, 255, (30.0 * alpha) as u8)),
+            Stroke::new(1.0, rgba(255, 255, 255, (42.0 * alpha) as u8)),
             StrokeKind::Inside,
         );
+        painter.hline(
+            rect.x_range().shrink(height * 0.5),
+            rect.top() + 1.0,
+            Stroke::new(1.0, rgba(255, 255, 255, (60.0 * alpha) as u8)),
+        );
+        // Pastille d'état : un point cyan et son halo, avant le message.
+        let cyan = theme::ps_cyan();
+        let dot = egui::pos2(rect.left() + pad_x + 3.0, rect.center().y);
+        painter.circle_filled(
+            dot,
+            7.0,
+            rgba(cyan.r(), cyan.g(), cyan.b(), (44.0 * alpha) as u8),
+        );
+        painter.circle_filled(
+            dot,
+            3.5,
+            rgba(cyan.r(), cyan.g(), cyan.b(), (255.0 * alpha) as u8),
+        );
         painter.text(
-            egui::pos2(rect.left() + pad_x, rect.center().y),
+            egui::pos2(rect.left() + pad_x + dot_gap, rect.center().y),
             Align2::LEFT_CENTER,
             text,
-            FontId::proportional(size),
+            font,
             rgba(255, 255, 255, (255.0 * alpha) as u8),
         );
     }
@@ -2199,6 +2268,51 @@ fn push_meta(painter: &Painter, x: &mut f32, y: f32, text: &str, color: Color32,
     *x = rect.right() + 12.0;
 }
 
+/// Pastille d'état : point lumineux + libellé en semi-gras, teintée de la couleur d'état.
+fn push_status(painter: &Painter, x: &mut f32, cy: f32, text: &str, color: Color32, size: f32) {
+    let galley = painter.layout_no_wrap(text.to_owned(), theme::font_semibold(size), color);
+    let gsize = galley.size();
+    let pad_x = 11.0;
+    let dot = 6.0;
+    let dot_gap = 7.0;
+    let height = gsize.y + 6.0;
+    let width = pad_x + dot + dot_gap + gsize.x + pad_x;
+    let rect = Rect::from_min_size(egui::pos2(*x, cy - height * 0.5), Vec2::new(width, height));
+    let radius = pill_radius(height);
+    painter.rect_filled(rect, radius, rgba(color.r(), color.g(), color.b(), 30));
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, rgba(color.r(), color.g(), color.b(), 96)),
+        StrokeKind::Inside,
+    );
+    let center = egui::pos2(rect.left() + pad_x + dot * 0.5, cy);
+    painter.circle_filled(
+        center,
+        dot * 0.5 + 3.0,
+        rgba(color.r(), color.g(), color.b(), 44),
+    );
+    painter.circle_filled(center, dot * 0.5, color);
+    painter.galley(
+        egui::pos2(rect.left() + pad_x + dot + dot_gap, cy - gsize.y * 0.5),
+        galley,
+        color,
+    );
+    *x = rect.right() + 14.0;
+}
+
+/// Séparateur vertical fin entre deux informations de la rangée de méta.
+fn push_sep(painter: &Painter, x: &mut f32, cy: f32, size: f32) {
+    painter.line_segment(
+        [
+            egui::pos2(*x, cy - size * 0.55),
+            egui::pos2(*x, cy + size * 0.55),
+        ],
+        Stroke::new(1.0, rgba(255, 255, 255, 64)),
+    );
+    *x += 13.0;
+}
+
 struct CarouselEntry {
     art: crate::model::ArtStyle,
     mono: &'static str,
@@ -2212,7 +2326,7 @@ struct CarouselEntry {
 }
 
 impl ConsoleScreen {
-    fn select_carousel(&mut self, games: bool, target: usize, now: Instant) {
+    fn select_carousel(&mut self, games: bool, target: usize, virtual_target: isize, now: Instant) {
         let current = if games {
             self.state.game_index
         } else {
@@ -2228,16 +2342,12 @@ impl ConsoleScreen {
         } else {
             self.state.media_index = target;
         }
+        let previous_position = self.carousel_position;
+        self.carousel_position = virtual_target;
         self.begin_hero_transition(previous_hero, now);
-        self.scroll.to(shift_index(0, target), now);
-        self.start_veil(
-            now,
-            if target as isize > current as isize {
-                1.0
-            } else {
-                -1.0
-            },
-        );
+        self.scroll
+            .to(carousel_scroll_target(self.carousel_position), now);
+        self.start_veil(now, (virtual_target - previous_position) as f32);
         self.audio.play(Sfx::FocusMove);
     }
 
@@ -2313,17 +2423,19 @@ impl ConsoleScreen {
         let hints_left = w - ex - hints_total;
         let main_right = (hints_left - 24.0).max(ex + 220.0);
 
-        let small = (w * 0.135).min(180.0);
-        let active_px = (w * 0.24).min(320.0);
-        let gap = 18.0;
+        let small = (w * 0.09).min(120.0);
+        let active_px = small * 2.0;
+        let gap = 14.0;
         let hero_indent = small + gap;
         let active = if games {
             self.state.game_index.min(GAMES.len() - 1)
         } else {
             self.state.media_index.min(MEDIA.len() - 1)
         };
-        let max_shift = entries.len().saturating_sub(2) as f32;
-        let offset = self.scroll.value(now).clamp(0.0, max_shift) * (small + gap);
+        let offset = self.scroll.value(now);
+        let step = small + gap;
+        let first_virtual = (offset.floor() as isize).saturating_sub(3);
+        let visible_slots = (((main_right - ex) / step).ceil() as isize + 8).max(1);
 
         let tiles_bottom = h - eb - 6.0;
         let viewport_top = tiles_bottom - active_px - 12.0;
@@ -2331,8 +2443,10 @@ impl ConsoleScreen {
         let title_size = (w * 0.019).clamp(20.8, 28.0);
         let meta_size = 13.12;
         let btn_size = 13.76;
-        let title_h = text_size(painter, "Ag", title_size).y;
-        let meta_h = text_size(painter, "Ag", meta_size).y;
+        let title_font = theme::font_semibold(title_size);
+        let title_h = text_size_font(painter, "Ag", title_font.clone()).y;
+        // +6 px : la pastille d'état est plus haute que le texte seul.
+        let meta_h = text_size(painter, "Ag", meta_size).y + 6.0;
         let actions_h = text_size(painter, "Jouer", btn_size).y + 14.0;
         let hero_top = hero_bottom - (title_h + 4.0 + meta_h + 10.0 + actions_h);
         let hero_x = ex + hero_indent;
@@ -2345,18 +2459,21 @@ impl ConsoleScreen {
             );
             media::paint_logo_fit(painter, logo_area, &logo);
         } else {
-            painter.text(
-                egui::pos2(hero_x, hero_top + 2.0),
-                Align2::LEFT_TOP,
-                entry.title,
-                FontId::proportional(title_size),
-                rgba(0, 0, 0, 217),
-            );
+            // Ombre en trois couches décalées : le titre se détache de tous les héros.
+            for (dy, alpha) in [(6.0, 40u8), (3.0, 90), (1.5, 150)] {
+                painter.text(
+                    egui::pos2(hero_x, hero_top + dy),
+                    Align2::LEFT_TOP,
+                    entry.title,
+                    title_font.clone(),
+                    rgba(0, 0, 0, alpha),
+                );
+            }
             painter.text(
                 egui::pos2(hero_x, hero_top),
                 Align2::LEFT_TOP,
                 entry.title,
-                FontId::proportional(title_size),
+                title_font.clone(),
                 Color32::WHITE,
             );
         }
@@ -2365,7 +2482,7 @@ impl ConsoleScreen {
         let mut mx = hero_x;
         if games {
             let installed = entry.installed.unwrap_or(false);
-            push_meta(
+            push_status(
                 painter,
                 &mut mx,
                 meta_y,
@@ -2381,14 +2498,7 @@ impl ConsoleScreen {
                 },
                 meta_size,
             );
-            push_meta(
-                painter,
-                &mut mx,
-                meta_y,
-                "•",
-                theme::text_secondary(),
-                meta_size,
-            );
+            push_sep(painter, &mut mx, meta_y, meta_size);
             push_meta(
                 painter,
                 &mut mx,
@@ -2397,14 +2507,7 @@ impl ConsoleScreen {
                 theme::text_secondary(),
                 meta_size,
             );
-            push_meta(
-                painter,
-                &mut mx,
-                meta_y,
-                "•",
-                theme::text_secondary(),
-                meta_size,
-            );
+            push_sep(painter, &mut mx, meta_y, meta_size);
             let hours = format!("{} jouées", entry.hours);
             push_meta(
                 painter,
@@ -2415,7 +2518,7 @@ impl ConsoleScreen {
                 meta_size,
             );
         } else {
-            push_meta(
+            push_status(
                 painter,
                 &mut mx,
                 meta_y,
@@ -2423,14 +2526,7 @@ impl ConsoleScreen {
                 theme::success(),
                 meta_size,
             );
-            push_meta(
-                painter,
-                &mut mx,
-                meta_y,
-                "•",
-                theme::text_secondary(),
-                meta_size,
-            );
+            push_sep(painter, &mut mx, meta_y, meta_size);
             push_meta(
                 painter,
                 &mut mx,
@@ -2486,14 +2582,26 @@ impl ConsoleScreen {
         } else {
             4.5
         };
-        let mut cursor = 0.0f32;
-        let mut clicked_tile: Option<usize> = None;
+        // Peintre des ombres et halos : déborde du viewport pour que le flou ne soit jamais
+        // coupé net (le contenu des tuiles, lui, reste découpé par `vp`).
+        let glow = painter.with_clip_rect(Rect::from_min_max(
+            egui::pos2(ex - 28.0, viewport_top - 20.0),
+            egui::pos2(main_right + 28.0, full.bottom()),
+        ));
+        let mut clicked_tile: Option<(usize, isize)> = None;
         let welcome = self.welcome_progress(now);
-        for (i, item) in entries.iter().enumerate() {
-            let is_active = i == active;
+        for virtual_index in first_virtual..first_virtual.saturating_add(visible_slots) {
+            let i = virtual_index.rem_euclid(entries.len() as isize) as usize;
+            let item = &entries[i];
+            let is_active = virtual_index == self.carousel_position;
             let size = if is_active { active_px } else { small };
-            let x = ex + cursor - offset;
-            cursor += size + gap;
+            let x = ex
+                + (virtual_index as f32 - offset) * step
+                + if virtual_index > self.carousel_position {
+                    small
+                } else {
+                    0.0
+                };
             if x + size < ex - 4.0 || x > main_right + 4.0 {
                 continue;
             }
@@ -2521,42 +2629,32 @@ impl ConsoleScreen {
                 } else {
                     0.5
                 };
-                // Ombre portée et halo coloré dynamique.
-                vp.rect_filled(
-                    Rect::from_min_size(
-                        egui::pos2(rect.left() + 14.0, rect.bottom() - 4.0),
-                        Vec2::new(rect.width() - 28.0, 24.0),
+                // Halo coloré diffus (flou natif), puis ombre portée feutrée et ombre de contact.
+                paint_soft_shadow(
+                    &glow,
+                    rect.expand(2.0),
+                    CornerRadius::same(28),
+                    rgba(
+                        accent.r(),
+                        accent.g(),
+                        accent.b(),
+                        (34.0 + 30.0 * pulse) as u8,
                     ),
-                    CornerRadius::same(18),
-                    rgba(0, 0, 0, 150),
+                    30.0,
                 );
-                vp.rect_stroke(
-                    rect.expand(3.0),
-                    CornerRadius::same(29),
-                    Stroke::new(
-                        6.0,
-                        rgba(
-                            accent.r(),
-                            accent.g(),
-                            accent.b(),
-                            (30.0 + 26.0 * pulse) as u8,
-                        ),
-                    ),
-                    StrokeKind::Middle,
+                paint_soft_shadow(
+                    &glow,
+                    rect.translate(Vec2::new(0.0, 20.0)).shrink(10.0),
+                    CornerRadius::same(26),
+                    rgba(0, 0, 0, 170),
+                    34.0,
                 );
-                vp.rect_stroke(
-                    rect.expand(9.0),
-                    CornerRadius::same(34),
-                    Stroke::new(
-                        10.0,
-                        rgba(
-                            accent.r(),
-                            accent.g(),
-                            accent.b(),
-                            (12.0 + 10.0 * pulse) as u8,
-                        ),
-                    ),
-                    StrokeKind::Middle,
+                paint_soft_shadow(
+                    &glow,
+                    rect.translate(Vec2::new(0.0, 4.0)),
+                    CornerRadius::same(26),
+                    rgba(0, 0, 0, 90),
+                    10.0,
                 );
                 if let Some(icon) = &icon {
                     media::paint_icon_rounded(&vp, rect, 26.0, icon);
@@ -2574,7 +2672,7 @@ impl ConsoleScreen {
                 vp.rect_stroke(
                     rect,
                     CornerRadius::same(26),
-                    Stroke::new(3.0, theme::border_active()),
+                    Stroke::new(2.0, theme::border_active()),
                     StrokeKind::Inside,
                 );
                 paint_rotating_ring(&vp, rect.shrink(3.0), 23.0, t);
@@ -2598,6 +2696,13 @@ impl ConsoleScreen {
                     ));
                 }
             } else {
+                paint_soft_shadow(
+                    &glow,
+                    rect.translate(Vec2::new(0.0, 8.0)).shrink(6.0),
+                    CornerRadius::same(18),
+                    rgba(0, 0, 0, 90),
+                    18.0,
+                );
                 if let Some(icon) = &icon {
                     media::paint_icon_rounded(&vp, rect, 18.0, icon);
                 } else {
@@ -2611,11 +2716,15 @@ impl ConsoleScreen {
                         false,
                     );
                 }
-                art::rounded_gradient(&vp, rect, 18.0, 8, |_| rgba(4, 6, 11, 42));
+                // Les tuiles en retrait s'assombrissent vers le bas : la tuile active reste la seule lumière.
+                art::rounded_gradient(&vp, rect, 18.0, 8, |pos| {
+                    let f = ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+                    rgba(4, 6, 11, (24.0 + 76.0 * f) as u8)
+                });
                 vp.rect_stroke(
                     rect,
                     CornerRadius::same(18),
-                    Stroke::new(1.5, rgba(255, 255, 255, 41)),
+                    Stroke::new(1.0, rgba(255, 255, 255, 46)),
                     StrokeKind::Inside,
                 );
             }
@@ -2632,10 +2741,13 @@ impl ConsoleScreen {
             }
             let hit = rect.intersect(view);
             if hit.width() > 4.0 && hit.height() > 4.0 {
-                let response =
-                    ui.interact(hit, ui.id().with(("zos-tile", games, i)), Sense::click());
+                let response = ui.interact(
+                    hit,
+                    ui.id().with(("zos-tile", games, virtual_index)),
+                    Sense::click(),
+                );
                 if response.clicked() {
-                    clicked_tile = Some(i);
+                    clicked_tile = Some((i, virtual_index));
                 }
             }
         }
@@ -2670,8 +2782,8 @@ impl ConsoleScreen {
         if clicked_details {
             self.open_drawer(now);
         }
-        if let Some(target) = clicked_tile {
-            self.select_carousel(games, target, now);
+        if let Some((target, virtual_target)) = clicked_tile {
+            self.select_carousel(games, target, virtual_target, now);
         }
     }
 
@@ -2697,7 +2809,7 @@ impl ConsoleScreen {
             } else {
                 filter.label().to_owned()
             };
-            let sz = text_size(painter, &label, pill_font);
+            let sz = text_size_font(painter, &label, theme::font_semibold(pill_font));
             let rect = Rect::from_min_size(egui::pos2(x, top), Vec2::new(sz.x + 32.0, pill_h));
             let active = filter == self.state.library_filter;
             let response = ui.interact(
@@ -2718,7 +2830,7 @@ impl ConsoleScreen {
                     rect.center(),
                     Align2::CENTER_CENTER,
                     &label,
-                    FontId::proportional(pill_font),
+                    theme::font_semibold(pill_font),
                     theme::dark_text(),
                 );
             } else {
@@ -2733,7 +2845,7 @@ impl ConsoleScreen {
                     rect.center(),
                     Align2::CENTER_CENTER,
                     &label,
-                    FontId::proportional(pill_font),
+                    theme::font_semibold(pill_font),
                     theme::text_secondary(),
                 );
             }
@@ -2778,6 +2890,13 @@ impl ConsoleScreen {
                 break;
             }
             let response = ui.interact(rect, ui.id().with(("zos-card", *original)), Sense::click());
+            paint_soft_shadow(
+                painter,
+                rect.translate(Vec2::new(0.0, 8.0)).shrink(6.0),
+                CornerRadius::same(18),
+                rgba(0, 0, 0, if response.hovered() { 140 } else { 90 }),
+                18.0,
+            );
             let icon = game
                 .media
                 .icon
@@ -2804,7 +2923,7 @@ impl ConsoleScreen {
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(18),
-                Stroke::new(2.0, border),
+                Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, border),
                 StrokeKind::Inside,
             );
             let sub_size = 11.52;
@@ -2824,14 +2943,16 @@ impl ConsoleScreen {
             let sub_galley =
                 painter.layout(sub, FontId::proportional(sub_size), sub_color, card - 24.0);
             let sub_h = sub_galley.size().y;
-            let name_h = text_size(painter, "Ag", name_size).y;
+            let name_font = theme::font_semibold(name_size);
+            let name_h = text_size_font(painter, "Ag", name_font.clone()).y;
             let clip = painter.with_clip_rect(rect.shrink(2.0));
             clip.galley(
                 egui::pos2(rect.left() + 12.0, rect.bottom() - 10.0 - sub_h),
                 sub_galley,
                 sub_color,
             );
-            let name_text = truncate_to_width(painter, game.title, name_size, card - 24.0);
+            let name_text =
+                truncate_to_width_font(painter, game.title, name_font.clone(), card - 24.0);
             clip.text(
                 egui::pos2(
                     rect.left() + 12.0,
@@ -2839,7 +2960,7 @@ impl ConsoleScreen {
                 ),
                 Align2::LEFT_TOP,
                 name_text,
-                FontId::proportional(name_size),
+                name_font,
                 Color32::WHITE,
             );
             if response.clicked() {
@@ -2857,13 +2978,14 @@ impl ConsoleScreen {
         if let Some(original) = clicked_card {
             let previous_hero = self.current_media().hero;
             self.state.game_index = original;
+            self.carousel_position = original as isize;
             self.begin_hero_transition(previous_hero, now);
-            self.scroll = Tween::new(shift_index(0, original), 0.42);
+            self.scroll = Tween::new(carousel_scroll_target(self.carousel_position), 0.42);
             self.popover = None;
             self.state.tab = Tab::Games;
             self.state.status = format!("Jeux : {}", GAMES[original].title);
             self.start_veil(now, 1.0);
-            self.audio.play(Sfx::Open);
+            self.audio.play(Sfx::ChangePanel);
         }
     }
 
@@ -2890,6 +3012,7 @@ impl ConsoleScreen {
         // pas être ramenée en arrière par un curseur immobile resté au centre de l'écran.
         let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
         let section_index = self.state.settings_index.min(SETTINGS_SECTIONS.len() - 1);
+        let heading_font = theme::font_semibold(heading_size);
         let heading = if open {
             SETTINGS_SECTIONS[section_index].label
         } else {
@@ -2899,7 +3022,7 @@ impl ConsoleScreen {
             egui::pos2(wrap_left, wrap_top),
             Align2::LEFT_TOP,
             heading,
-            FontId::proportional(heading_size),
+            heading_font.clone(),
             Color32::WHITE,
         );
 
@@ -2926,7 +3049,6 @@ impl ConsoleScreen {
         }
         let content_top = wrap_top + header_h + 18.0;
         let hints_cy = h - 38.0;
-        let hints_top = hints_cy - 18.0;
 
         let mut clicked_root: Option<usize> = None;
         let mut clicked_group: Option<usize> = None;
@@ -2939,14 +3061,6 @@ impl ConsoleScreen {
             let visible_w = (col_w - 18.0).max(40.0);
             let row_font = 15.68;
             let row_h = text_size(painter, "Ag", row_font).y + 32.0;
-            painter.rect_filled(
-                Rect::from_min_max(
-                    egui::pos2(col_left + col_w - 2.0, content_top),
-                    egui::pos2(col_left + col_w, (hints_top - 8.0).max(content_top)),
-                ),
-                CornerRadius::ZERO,
-                rgba(255, 255, 255, 36),
-            );
             for (idx, section) in SETTINGS_SECTIONS.iter().enumerate() {
                 let rect = Rect::from_min_size(
                     egui::pos2(col_left, content_top + idx as f32 * row_h),
@@ -3078,8 +3192,8 @@ impl ConsoleScreen {
 
                 let group_index = self.state.settings_group_index.min(groups.len() - 1);
                 let group = &groups[group_index];
-                let title_font = 15.36;
-                let title_h = text_size(painter, "Ag", title_font).y + 26.0;
+                let title_font = theme::font_semibold(15.36);
+                let title_h = text_size_font(painter, "Ag", title_font.clone()).y + 26.0;
                 let title_rect = Rect::from_min_size(
                     egui::pos2(right_left, content_top),
                     Vec2::new(right_w, title_h),
@@ -3088,7 +3202,7 @@ impl ConsoleScreen {
                     egui::pos2(title_rect.left() + 16.0, title_rect.center().y),
                     Align2::LEFT_CENTER,
                     group.label,
-                    FontId::proportional(title_font),
+                    title_font,
                     Color32::WHITE,
                 );
                 painter.rect_filled(
@@ -3300,7 +3414,7 @@ impl ConsoleScreen {
                     });
                     if !inside {
                         self.popover = None;
-                        self.audio.play(Sfx::Back);
+                        self.audio.play(Sfx::CloseOptionMenu);
                     }
                 }
             }
@@ -3390,8 +3504,9 @@ impl ConsoleScreen {
             FontId::proportional(small_font),
             theme::text_secondary(),
         );
-        let title_font = 17.92;
-        let title_h = text_size(painter, "Ag", title_font).y;
+        let title_size = 17.92;
+        let title_font = theme::font_semibold(title_size);
+        let title_h = text_size_font(painter, "Ag", title_font.clone()).y;
         let title_top = pad_y + small_h + 2.0;
         let close_sz = ghost_pill_size(painter, "Échap", 12.8);
         let close_rect = Rect::from_min_size(
@@ -3404,12 +3519,12 @@ impl ConsoleScreen {
         let close_resp = ui.interact(close_rect, ui.id().with("zos-drawer-close"), Sense::click());
         paint_ghost_pill(painter, close_rect, "Échap", 12.8, close_resp.hovered());
         let title_max = (cw - close_sz.x - 12.0).max(40.0);
-        let title = truncate_to_width(painter, game.title, title_font, title_max);
+        let title = truncate_to_width_font(painter, game.title, title_font.clone(), title_max);
         painter.text(
             egui::pos2(cx, title_top),
             Align2::LEFT_TOP,
             title,
-            FontId::proportional(title_font),
+            title_font,
             Color32::WHITE,
         );
         let border_y = title_top + title_h + 14.0;
@@ -3725,7 +3840,7 @@ impl ConsoleScreen {
         if close_resp.clicked() {
             self.state.layer = Layer::Home;
             self.op_started = None;
-            self.audio.play(Sfx::Back);
+            self.audio.play(Sfx::CloseOptionMenu);
             return;
         }
         if let Some(r) = new_runner {
@@ -3799,9 +3914,6 @@ impl ConsoleScreen {
 
         // Zones cliquables des icônes (même taille que le cercle sélectionné, avec marge).
         let hit = 46.0;
-        // Le survol ne déplace la sélection que si la souris bouge réellement : à l'ouverture
-        // au clavier, un pointeur immobile posé sur un autre icône ne doit pas voler le focus.
-        let pointer_active = ui.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_click());
         let responses: Vec<_> = (0..n)
             .map(|i| {
                 ui.interact(
@@ -3811,11 +3923,7 @@ impl ConsoleScreen {
                 )
             })
             .collect();
-        let hovered_icon = if pointer_active {
-            responses.iter().position(|r| r.hovered() || r.clicked())
-        } else {
-            None
-        };
+        let hovered_icon = responses.iter().position(|r| r.hovered() || r.clicked());
         let clicked_icon = responses.iter().position(|r| r.clicked());
         if let Some(i) = hovered_icon {
             if self.control_focus != i {
@@ -3834,16 +3942,18 @@ impl ConsoleScreen {
         let panel_bottom = bar_cy - 60.0;
         let pad = 16.0;
         let title_size = 14.4;
+        let title_font = theme::font_semibold(title_size);
         let mut action_switch_account = false;
         let mut action_power: Option<usize> = None;
 
         match focus {
             CC_DOWNLOADS => {
                 let title = CONTROL_ITEMS[CC_DOWNLOADS];
-                let title_h = text_size(painter, title, title_size).y;
+                let title_h = text_size_font(painter, title, title_font.clone()).y;
                 let primary = "Aucun téléchargement en cours";
                 let primary_size = 15.36;
-                let primary_h = text_size(painter, primary, primary_size).y;
+                let primary_font = theme::font_semibold(primary_size);
+                let primary_h = text_size_font(painter, primary, primary_font.clone()).y;
                 let sub_size = 12.16;
                 let installed = self.installed.iter().filter(|done| **done).count();
                 let total = GAMES.len();
@@ -3868,7 +3978,7 @@ impl ConsoleScreen {
                     egui::pos2(panel.left() + pad, panel.top() + pad + title_h * 0.5),
                     Align2::LEFT_CENTER,
                     title,
-                    FontId::proportional(title_size),
+                    title_font.clone(),
                     fade(theme::text_primary()),
                 );
                 let body_top = panel.top() + pad + title_h + 14.0;
@@ -3886,7 +3996,7 @@ impl ConsoleScreen {
                     egui::pos2(text_x, body_top + primary_h * 0.5),
                     Align2::LEFT_CENTER,
                     primary,
-                    FontId::proportional(primary_size),
+                    primary_font,
                     fade(theme::text_primary()),
                 );
                 painter.text(
@@ -3899,7 +4009,7 @@ impl ConsoleScreen {
             }
             CC_ACCOUNT => {
                 let title = CONTROL_ITEMS[CC_ACCOUNT];
-                let title_h = text_size(painter, title, title_size).y;
+                let title_h = text_size_font(painter, title, title_font.clone()).y;
                 let account = self.account_value();
                 let row_h = 46.0;
                 let gap = 6.0;
@@ -3916,7 +4026,7 @@ impl ConsoleScreen {
                     egui::pos2(panel.left() + pad, panel.top() + pad + title_h * 0.5),
                     Align2::LEFT_CENTER,
                     title,
-                    FontId::proportional(title_size),
+                    title_font.clone(),
                     fade(theme::text_primary()),
                 );
                 let info_rect = Rect::from_min_size(
@@ -3989,7 +4099,7 @@ impl ConsoleScreen {
                     Align2::RIGHT_CENTER,
                     "Entrée",
                     FontId::proportional(11.2),
-                    fade(theme::text_secondary()),
+                    fade(theme::text_muted()),
                 );
                 if resp.clicked() {
                     action_switch_account = true;
@@ -3997,7 +4107,7 @@ impl ConsoleScreen {
             }
             CC_POWER => {
                 let title = CONTROL_ITEMS[CC_POWER];
-                let title_h = text_size(painter, title, title_size).y;
+                let title_h = text_size_font(painter, title, title_font.clone()).y;
                 let options: [(&str, &str, ControlGlyph); 2] = [
                     (
                         "Mettre en veille",
@@ -4040,12 +4150,10 @@ impl ConsoleScreen {
                         )
                     })
                     .collect();
-                if pointer_active {
-                    if let Some(i) = row_resps.iter().position(|r| r.hovered() || r.clicked()) {
-                        if self.control_power_focus != i {
-                            self.control_power_focus = i;
-                            self.audio.play(Sfx::FocusMove);
-                        }
+                if let Some(i) = row_resps.iter().position(|r| r.hovered() || r.clicked()) {
+                    if self.control_power_focus != i {
+                        self.control_power_focus = i;
+                        self.audio.play(Sfx::FocusMove);
                     }
                 }
                 if let Some(i) = row_resps.iter().position(|r| r.clicked()) {
@@ -4056,7 +4164,7 @@ impl ConsoleScreen {
                     egui::pos2(panel.left() + pad, panel.top() + pad + title_h * 0.5),
                     Align2::LEFT_CENTER,
                     title,
-                    FontId::proportional(title_size),
+                    title_font.clone(),
                     fade(theme::text_primary()),
                 );
                 for (i, (label, detail, glyph)) in options.iter().enumerate() {
@@ -4184,7 +4292,7 @@ impl ConsoleScreen {
             egui::pos2(cx, cy - 18.0),
             Align2::CENTER_CENTER,
             &self.state.clock,
-            FontId::proportional(64.0),
+            theme::font_light(64.0),
             rgba(255, 255, 255, (64.0 * a) as u8),
         );
         painter.text(
@@ -4279,9 +4387,7 @@ impl ConsoleScreen {
         let exit_resp = ui.interact(exit_rect, ui.id().with("zos-launch-exit"), Sense::click());
         paint_ghost_pill_faded(painter, exit_rect, "Échap", 12.8, exit_resp.hovered());
         if exit_resp.clicked() {
-            self.state.layer = Layer::Home;
-            self.launch_started = None;
-            self.audio.play(Sfx::Back);
+            self.finish_launch();
         }
     }
 }
@@ -4295,35 +4401,65 @@ fn clamp_panel_x(desired: f32, panel_w: f32, full: Rect) -> f32 {
     )
 }
 
-/// Panneau de verre sombre minimaliste du centre de contrôle (comme le popup « Power » PS5).
+/// Panneau de verre sombre du centre de contrôle (comme le popup « Power » PS5) : ombre en
+/// deux couches, reflet supérieur et arête éclairée.
 fn paint_cc_panel(painter: &Painter, rect: Rect, alpha: f32) {
-    let radius = CornerRadius::same(14);
-    painter.add(egui::Shape::Rect(
-        egui::epaint::RectShape::filled(
-            rect.translate(Vec2::new(0.0, 10.0)).expand(4.0),
-            CornerRadius::same(18),
-            rgba(0, 0, 0, (140.0 * alpha) as u8),
-        )
-        .with_blur_width(26.0),
-    ));
-    painter.rect_filled(rect, radius, rgba(22, 22, 27, (243.0 * alpha) as u8));
+    let radius = CornerRadius::same(20);
+    let a = |v: f32| (v * alpha) as u8;
+    paint_soft_shadow(
+        painter,
+        rect.translate(Vec2::new(0.0, 22.0)).expand(4.0),
+        CornerRadius::same(24),
+        rgba(0, 0, 0, a(150.0)),
+        46.0,
+    );
+    paint_soft_shadow(
+        painter,
+        rect.translate(Vec2::new(0.0, 4.0)),
+        radius,
+        rgba(0, 0, 0, a(90.0)),
+        12.0,
+    );
+    painter.rect_filled(rect, radius, rgba(14, 18, 28, a(244.0)));
+    let sheen = Rect::from_min_size(
+        egui::pos2(rect.left() + 14.0, rect.top() + 1.0),
+        Vec2::new(rect.width() - 28.0, (rect.height() * 0.4).min(120.0)),
+    );
+    art::gradient_vertical(
+        painter,
+        sheen,
+        rgba(255, 255, 255, a(13.0)),
+        rgba(255, 255, 255, 0),
+    );
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0, rgba(255, 255, 255, (34.0 * alpha) as u8)),
+        Stroke::new(1.0, rgba(255, 255, 255, a(40.0))),
         StrokeKind::Inside,
+    );
+    painter.hline(
+        rect.x_range().shrink(20.0),
+        rect.top() + 1.0,
+        Stroke::new(1.0, rgba(255, 255, 255, a(64.0))),
     );
 }
 
-/// Ligne de panneau : liseré blanc fin quand elle est focalisée.
+/// Ligne de panneau : liseré blanc fin et halo discret quand elle est focalisée.
 fn paint_cc_row_bg(painter: &Painter, rect: Rect, focused: bool, alpha: f32) {
-    let radius = CornerRadius::same(10);
+    let radius = CornerRadius::same(12);
     if focused {
-        painter.rect_filled(rect, radius, rgba(255, 255, 255, (20.0 * alpha) as u8));
+        paint_soft_shadow(
+            painter,
+            rect,
+            radius,
+            rgba(255, 255, 255, (10.0 * alpha) as u8),
+            16.0,
+        );
+        painter.rect_filled(rect, radius, rgba(255, 255, 255, (24.0 * alpha) as u8));
         painter.rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0, rgba(255, 255, 255, (96.0 * alpha) as u8)),
+            Stroke::new(1.0, rgba(255, 255, 255, (120.0 * alpha) as u8)),
             StrokeKind::Inside,
         );
     } else {
@@ -4439,7 +4575,27 @@ fn paint_ghost_pill_faded(painter: &Painter, rect: Rect, label: &str, size: f32,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::SilentAudio;
+    use crate::audio::{AudioEngine, SilentAudio};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct RecordingAudio(Arc<Mutex<Vec<Sfx>>>);
+
+    impl AudioEngine for RecordingAudio {
+        fn play(&mut self, sfx: Sfx) {
+            self.0.lock().unwrap().push(sfx);
+        }
+
+        fn start_bgm(&mut self, _path: &std::path::Path) {}
+
+        fn stop_bgm(&mut self) {}
+
+        fn set_muted(&mut self, _muted: bool) {}
+
+        fn is_muted(&self) -> bool {
+            false
+        }
+    }
 
     #[test]
     fn sequence_bienvenue_puis_message_connexion() {
@@ -4458,6 +4614,49 @@ mod tests {
         assert_eq!(screen.welcome_progress(now), None);
         assert_eq!(screen.toast_text, WELCOME_LOGIN_TOAST);
         assert!(screen.toast_until.is_some());
+    }
+
+    #[test]
+    fn carrousel_boucle_sans_borner_sa_position_visuelle() {
+        let mut screen = ConsoleScreen::new(Box::new(SilentAudio::default()));
+        let now = Instant::now();
+        let last_game = GAMES.len() - 1;
+        screen.state.game_index = last_game;
+        screen.carousel_position = last_game as isize;
+
+        screen.step_carousel(true, 1, now);
+        assert_eq!(screen.state.game_index, 0);
+        assert_eq!(screen.carousel_position, GAMES.len() as isize);
+        assert_eq!(
+            screen.scroll.value(now + Duration::from_secs(1)),
+            carousel_scroll_target(GAMES.len() as isize)
+        );
+
+        screen.step_carousel(true, -1, now);
+        assert_eq!(screen.state.game_index, last_game);
+        assert_eq!(screen.carousel_position, last_game as isize);
+    }
+
+    #[test]
+    fn son_de_bienvenue_ne_rejoue_pas_apres_fermeture_du_jeu() {
+        let audio = RecordingAudio::default();
+        let played = Arc::clone(&audio.0);
+        let mut screen = ConsoleScreen::new(Box::new(audio));
+        let now = Instant::now();
+
+        screen.finish_boot(now);
+        screen.finish_boot(now);
+        screen.finish_welcome(now + Duration::from_millis(1450));
+        screen.finish_welcome(now + Duration::from_millis(1450));
+        screen.state.layer = Layer::Launch;
+        screen.handle(Action::Back, now + Duration::from_secs(2));
+        screen.state.layer = Layer::Launch;
+        screen.finish_launch();
+
+        assert_eq!(
+            *played.lock().unwrap(),
+            [Sfx::Welcome, Sfx::Notification, Sfx::Cancel, Sfx::Cancel]
+        );
     }
 
     #[test]
@@ -4485,6 +4684,16 @@ mod tests {
         assert_eq!(screen.state.tab, Tab::Media);
         assert_eq!(screen.hero_prev, Some(GAMES[0].media.hero));
         assert!(screen.hero_fade.is_running(now + Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn reglages_utilisent_leur_propre_hero_bleu() {
+        let mut screen = ConsoleScreen::new(Box::new(SilentAudio::default()));
+        let now = Instant::now();
+        screen.switch_tab(Tab::Settings, now);
+        assert_eq!(screen.current_media().hero, Some(SETTINGS_HERO));
+        assert_eq!(screen.current_art().accent, SETTINGS_ART.accent);
+        assert_eq!(screen.hero_prev, Some(GAMES[0].media.hero));
     }
 
     #[test]

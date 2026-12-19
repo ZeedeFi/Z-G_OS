@@ -279,13 +279,21 @@ fn paint_bottom_overlay(painter: &Painter, rect: Rect, opacity: f32) {
 }
 
 /// Peint les deux couches d'un héros (réflexion + image principale masquée) avec opacité.
-fn paint_hero_layers(clip: &Painter, container: Rect, hero: &HeroTexture, alpha: f32) {
+fn paint_hero_layers(
+    clip: &Painter,
+    container: Rect,
+    hero: &HeroTexture,
+    alpha: f32,
+    reflection: bool,
+) {
     if alpha <= 0.0 {
         return;
     }
     let tint = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0).round() as u8);
-    // Couche de réflexion derrière : même image inversée, zoom 1.12, flou/bruit déjà calculés.
-    let _ = clip.image(hero.reflection.id(), container, UV_FULL, tint);
+    if reflection {
+        // Couche de réflexion derrière : même image inversée, zoom 1.12, flou/bruit déjà calculés.
+        let _ = clip.image(hero.reflection.id(), container, UV_FULL, tint);
+    }
 
     // Image principale : largeur 100 %, hauteur automatique, donc aucun rognage des bandeaux
     // ultra-larges. Le masque alpha en fondu est déjà intégré à la texture.
@@ -302,14 +310,14 @@ fn paint_hero_layers(clip: &Painter, container: Rect, hero: &HeroTexture, alpha:
 ///
 /// Une image 16:9 remplit tout le conteneur ; un bandeau ultra-large (format par défaut,
 /// ex. 1920×620 ou 3840×1240) laisse apparaître la réflexion dans la partie basse.
-pub fn paint_hero(painter: &Painter, bounds: Rect, hero: &HeroTexture) {
+pub fn paint_hero(painter: &Painter, bounds: Rect, hero: &HeroTexture, reflection: bool) {
     let container = fit_16_9(bounds);
     if container.width() <= 0.0 || container.height() <= 0.0 {
         return;
     }
     painter.rect_filled(container, CornerRadius::ZERO, Color32::from_rgb(5, 7, 12));
     let clip = painter.with_clip_rect(container);
-    paint_hero_layers(&clip, container, hero, 1.0);
+    paint_hero_layers(&clip, container, hero, 1.0, reflection);
     paint_bottom_overlay(&clip, container, 1.0);
 }
 
@@ -321,6 +329,7 @@ pub fn paint_hero_crossfade(
     previous: Option<&HeroTexture>,
     current: &HeroTexture,
     mix: f32,
+    reflection: bool,
 ) {
     let container = fit_16_9(bounds);
     if container.width() <= 0.0 || container.height() <= 0.0 {
@@ -331,19 +340,25 @@ pub fn paint_hero_crossfade(
     let clip = painter.with_clip_rect(container);
     if let Some(previous) = previous {
         if mix < 1.0 {
-            paint_hero_layers(&clip, container, previous, 1.0);
+            paint_hero_layers(&clip, container, previous, 1.0, reflection);
         }
         if mix > 0.0 {
-            paint_hero_layers(&clip, container, current, mix);
+            paint_hero_layers(&clip, container, current, mix, reflection);
         }
     } else {
-        paint_hero_layers(&clip, container, current, 1.0);
+        paint_hero_layers(&clip, container, current, 1.0, reflection);
     }
     paint_bottom_overlay(&clip, container, 1.0);
 }
 
 /// Variante en opacité, utilisée pour un fondu entre un héros et le fond procédural de repli.
-pub fn paint_hero_alpha(painter: &Painter, bounds: Rect, hero: &HeroTexture, alpha: f32) {
+pub fn paint_hero_alpha(
+    painter: &Painter,
+    bounds: Rect,
+    hero: &HeroTexture,
+    alpha: f32,
+    reflection: bool,
+) {
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return;
@@ -359,7 +374,7 @@ pub fn paint_hero_alpha(painter: &Painter, bounds: Rect, hero: &HeroTexture, alp
         Color32::from_rgba_unmultiplied(5, 7, 12, a8),
     );
     let clip = painter.with_clip_rect(container);
-    paint_hero_layers(&clip, container, hero, alpha);
+    paint_hero_layers(&clip, container, hero, alpha, reflection);
     paint_bottom_overlay(&clip, container, alpha);
 }
 
@@ -383,7 +398,7 @@ pub fn paint_hero_dim(painter: &Painter, bounds: Rect) {
     painter.rect_filled(
         container,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(4, 6, 11, 140),
+        Color32::from_rgba_unmultiplied(4, 6, 11, 120),
     );
 }
 
@@ -569,13 +584,7 @@ fn build_hero(src: &RgbaImage) -> Result<Payload, String> {
     let span = target_h.saturating_sub(1).max(1) as f32;
     for y in 0..target_h {
         let fy = y as f32 / span;
-        let mask = if fy <= HERO_MASK_FADE_START {
-            1.0
-        } else if fy >= 1.0 {
-            0.0
-        } else {
-            1.0 - (fy - HERO_MASK_FADE_START) / (1.0 - HERO_MASK_FADE_START)
-        };
+        let mask = hero_mask(fy);
         for x in 0..target_w {
             let p = main_img.get_pixel(x, y);
             let alpha = (p[3] as f32 * mask).round().clamp(0.0, 255.0) as u8;
@@ -589,6 +598,16 @@ fn build_hero(src: &RgbaImage) -> Result<Payload, String> {
         aspect,
         reflection,
     })
+}
+
+fn hero_mask(y: f32) -> f32 {
+    if y <= HERO_MASK_FADE_START {
+        1.0
+    } else if y >= 1.0 {
+        0.0
+    } else {
+        1.0 - (y - HERO_MASK_FADE_START) / (1.0 - HERO_MASK_FADE_START)
+    }
 }
 
 /// Réflexion du héros : `scaleY(-1) scale(1.12)`, `blur(28px) brightness(0.6) saturate(1.2)`.
@@ -708,6 +727,13 @@ mod tests {
         let rect = fit_16_9(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0)));
         assert!((rect.width() / rect.height() - 16.0 / 9.0).abs() < 1e-4);
         assert!(rect.width() <= 1280.0 && rect.height() <= 900.0);
+    }
+
+    #[test]
+    fn tous_les_heros_fondent_vers_leur_reflexion_en_bas() {
+        assert_eq!(hero_mask(1.0), 0.0);
+        assert_eq!(hero_mask(0.72), 1.0);
+        assert!((hero_mask(0.86) - 0.5).abs() < 1e-6);
     }
 
     #[test]

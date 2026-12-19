@@ -239,7 +239,7 @@ pub fn paint_backdrop(
         painter,
         Rect::from_min_max(Pos2::new(rect.left(), rect.top() + h * 0.58), rect.max),
         black(0.06),
-        black(0.84),
+        black(0.38),
     );
 }
 

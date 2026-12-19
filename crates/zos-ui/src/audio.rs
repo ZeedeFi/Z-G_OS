@@ -3,130 +3,112 @@
 //! Les assets sont intégrés au binaire via `include_bytes!` : le compilateur les retrouve
 //! sans recherche à l'exécution. Les noms de variantes correspondent à l'utilité de chaque son.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
 
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink};
+use rodio::{buffer::SamplesBuffer, Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 
-/// Musique de fond de l'accueil (OGG Vorbis, 10:56).
-pub const BGM_HOME: &[u8] = include_bytes!("../assets/audio/bgm_home.ogg");
+const BGM_VOLUME: f32 = 0.75;
+const SFX_VOLUME: f32 = 1.0;
+const SFX_TARGET_PEAK: f32 = 0.708;
+const SFX_MAX_GAIN: f32 = 24.0;
+
+/// Musique de fond de l'accueil (FLAC sans perte 16 bits / 44,1 kHz, 10:56).
+pub const BGM_HOME: &[u8] = include_bytes!("../assets/audio/bgm_home.flac");
 pub const FOCUS_MOVE: &[u8] = include_bytes!("../assets/audio/sfx_focus_move.wav");
 pub const KEYBOARD_FOCUS: &[u8] = include_bytes!("../assets/audio/sfx_keyboard_focus.wav");
-pub const TEXT_INPUT: &[u8] = include_bytes!("../assets/audio/sfx_text_input.wav");
-pub const BACKSPACE: &[u8] = include_bytes!("../assets/audio/sfx_backspace.wav");
 pub const CONFIRM: &[u8] = include_bytes!("../assets/audio/sfx_confirm.wav");
-pub const DIALOG_NO: &[u8] = include_bytes!("../assets/audio/sfx_dialog_no.wav");
-pub const DIALOG_NEUTRAL: &[u8] = include_bytes!("../assets/audio/sfx_dialog_neutral.wav");
-pub const DIALOG_OPEN: &[u8] = include_bytes!("../assets/audio/sfx_open_dialog.wav");
+pub const CANCEL: &[u8] = include_bytes!("../assets/audio/sfx_cancel.wav");
+pub const DIALOG_POPUP: &[u8] = include_bytes!("../assets/audio/sfx_dialog_popup.wav");
 pub const DIALOG_ERROR: &[u8] = include_bytes!("../assets/audio/sfx_open_error_dialog.wav");
 pub const ERROR: &[u8] = include_bytes!("../assets/audio/sfx_error.wav");
 pub const ERROR_TOAST: &[u8] = include_bytes!("../assets/audio/sfx_error_toast.wav");
-pub const INFO_TOAST: &[u8] = include_bytes!("../assets/audio/sfx_info_toast.wav");
-pub const OPEN_HOME: &[u8] = include_bytes!("../assets/audio/sfx_open_home.wav");
+pub const NOTIFICATION: &[u8] = include_bytes!("../assets/audio/sfx_notification.wav");
+pub const WELCOME: &[u8] = include_bytes!("../assets/audio/sfx_welcome.wav");
 pub const OPEN_CONTROL_CENTER: &[u8] =
     include_bytes!("../assets/audio/sfx_open_control_center.wav");
 pub const CLOSE_CONTROL_CENTER: &[u8] =
     include_bytes!("../assets/audio/sfx_close_control_center.wav");
-pub const OPEN_OPTION_MENU: &[u8] = include_bytes!("../assets/audio/sfx_open_option_menu.wav");
-pub const CLOSE_OPTION_MENU: &[u8] = include_bytes!("../assets/audio/sfx_close_option_menu.wav");
-pub const OPEN_OSK: &[u8] = include_bytes!("../assets/audio/sfx_open_osk.wav");
-pub const PASS_CODE: &[u8] = include_bytes!("../assets/audio/sfx_pass_code.wav");
-pub const CHANGE_PANEL: &[u8] = include_bytes!("../assets/audio/sfx_change_panel.wav");
-pub const CHANGE_PANEL_ALT: &[u8] = include_bytes!("../assets/audio/sfx_change_panel_alt.wav");
-pub const CHANGE_SPACE: &[u8] = include_bytes!("../assets/audio/sfx_change_space.wav");
+pub const ERROR_TEXT_BOX: &[u8] = include_bytes!("../assets/audio/sfx_error_text_box.wav");
 pub const SWITCH_ON: &[u8] = include_bytes!("../assets/audio/sfx_switch_on.wav");
 pub const SWITCH_OFF: &[u8] = include_bytes!("../assets/audio/sfx_switch_off.wav");
 pub const SLIDER: &[u8] = include_bytes!("../assets/audio/sfx_slider.wav");
-pub const SCREENSHOT: &[u8] = include_bytes!("../assets/audio/sfx_screenshot.wav");
-pub const AGENT_WAKE: &[u8] = include_bytes!("../assets/audio/sfx_agent_wake.wav");
-pub const AGENT_UTTERANCE: &[u8] = include_bytes!("../assets/audio/sfx_agent_utterance.wav");
-pub const AGENT_NO_RESULTS: &[u8] = include_bytes!("../assets/audio/sfx_agent_no_results.wav");
-pub const FACE_RECOGNITION: &[u8] = include_bytes!("../assets/audio/sfx_face_recognition.wav");
-pub const LOGOUT: &[u8] = include_bytes!("../assets/audio/sfx_logout.wav");
-pub const ERROR_TEXT_BOX: &[u8] = include_bytes!("../assets/audio/sfx_error_text_box.wav");
 
-/// Sons identifiés par leur utilité. Les six premières variantes sont celles utilisées par
-/// l'écran console ; les autres sont prêtes pour le concept définitif.
+/// Effets disponibles et rôles réellement utilisés par l'écran console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sfx {
-    // Sons utilisés par le squelette
-    Move,
-    Tick,
     Confirm,
-    Back,
-    Open,
     Launch,
-    // Bibliothèque complète du concept
     BgmHome,
     FocusMove,
     KeyboardFocus,
-    TextInput,
-    Backspace,
-    DialogNo,
+    Cancel,
     DialogNeutral,
     DialogOpen,
     DialogError,
     Error,
     ErrorToast,
-    InfoToast,
-    OpenHome,
+    Notification,
+    Welcome,
     OpenControlCenter,
     CloseControlCenter,
     OpenOptionMenu,
     CloseOptionMenu,
-    OpenOsk,
-    PassCode,
     ChangePanel,
     ChangePanelAlt,
-    ChangeSpace,
     SwitchOn,
     SwitchOff,
     Slider,
-    Screenshot,
-    AgentWake,
-    AgentUtterance,
-    AgentNoResults,
-    FaceRecognition,
-    Logout,
     ErrorTextBox,
 }
+
+const ALL_SFX: &[Sfx] = &[
+    Sfx::Confirm,
+    Sfx::Launch,
+    Sfx::FocusMove,
+    Sfx::KeyboardFocus,
+    Sfx::Cancel,
+    Sfx::DialogNeutral,
+    Sfx::DialogOpen,
+    Sfx::DialogError,
+    Sfx::Error,
+    Sfx::ErrorToast,
+    Sfx::Notification,
+    Sfx::Welcome,
+    Sfx::OpenControlCenter,
+    Sfx::CloseControlCenter,
+    Sfx::OpenOptionMenu,
+    Sfx::CloseOptionMenu,
+    Sfx::ChangePanel,
+    Sfx::ChangePanelAlt,
+    Sfx::SwitchOn,
+    Sfx::SwitchOff,
+    Sfx::Slider,
+    Sfx::ErrorTextBox,
+];
 
 impl Sfx {
     /// Octets du son intégré au binaire.
     pub fn asset(self) -> &'static [u8] {
         match self {
-            Sfx::Move | Sfx::FocusMove => FOCUS_MOVE,
-            Sfx::Tick | Sfx::Slider => SLIDER,
+            Sfx::FocusMove | Sfx::ChangePanel | Sfx::ChangePanelAlt => FOCUS_MOVE,
+            Sfx::Slider => SLIDER,
             Sfx::Confirm | Sfx::Launch => CONFIRM,
-            Sfx::Back | Sfx::DialogNo => DIALOG_NO,
-            Sfx::Open | Sfx::DialogOpen => DIALOG_OPEN,
+            Sfx::Cancel | Sfx::CloseOptionMenu => CANCEL,
+            Sfx::DialogOpen | Sfx::OpenOptionMenu => DIALOG_POPUP,
             Sfx::BgmHome => BGM_HOME,
             Sfx::KeyboardFocus => KEYBOARD_FOCUS,
-            Sfx::TextInput => TEXT_INPUT,
-            Sfx::Backspace => BACKSPACE,
-            Sfx::DialogNeutral => DIALOG_NEUTRAL,
+            Sfx::DialogNeutral => CONFIRM,
             Sfx::DialogError => DIALOG_ERROR,
             Sfx::Error => ERROR,
             Sfx::ErrorToast => ERROR_TOAST,
-            Sfx::InfoToast => INFO_TOAST,
-            Sfx::OpenHome => OPEN_HOME,
+            Sfx::Notification => NOTIFICATION,
+            Sfx::Welcome => WELCOME,
             Sfx::OpenControlCenter => OPEN_CONTROL_CENTER,
             Sfx::CloseControlCenter => CLOSE_CONTROL_CENTER,
-            Sfx::OpenOptionMenu => OPEN_OPTION_MENU,
-            Sfx::CloseOptionMenu => CLOSE_OPTION_MENU,
-            Sfx::OpenOsk => OPEN_OSK,
-            Sfx::PassCode => PASS_CODE,
-            Sfx::ChangePanel => CHANGE_PANEL,
-            Sfx::ChangePanelAlt => CHANGE_PANEL_ALT,
-            Sfx::ChangeSpace => CHANGE_SPACE,
             Sfx::SwitchOn => SWITCH_ON,
             Sfx::SwitchOff => SWITCH_OFF,
-            Sfx::Screenshot => SCREENSHOT,
-            Sfx::AgentWake => AGENT_WAKE,
-            Sfx::AgentUtterance => AGENT_UTTERANCE,
-            Sfx::AgentNoResults => AGENT_NO_RESULTS,
-            Sfx::FaceRecognition => FACE_RECOGNITION,
-            Sfx::Logout => LOGOUT,
             Sfx::ErrorTextBox => ERROR_TEXT_BOX,
         }
     }
@@ -167,7 +149,8 @@ impl AudioEngine for SilentAudio {
 /// sortie, afin de ne pas ouvrir plusieurs périphériques audio.
 pub struct RodioAudio {
     _output: Option<OutputStream>,
-    sfx: Option<Sink>,
+    sfx: Vec<Sink>,
+    sfx_samples: HashMap<(usize, usize), (u16, u32, Vec<f32>)>,
     bgm: Option<Sink>,
     muted: bool,
 }
@@ -180,28 +163,63 @@ impl Default for RodioAudio {
 
 impl RodioAudio {
     pub fn new() -> Self {
-        let Ok(output) = OutputStreamBuilder::open_default_stream() else {
-            return Self {
-                _output: None,
-                sfx: None,
-                bgm: None,
-                muted: false,
-            };
+        let output = match OutputStreamBuilder::open_default_stream() {
+            Ok(output) => output,
+            Err(error) => {
+                eprintln!("Z-G OS UI : sortie audio indisponible : {error}");
+                return Self {
+                    _output: None,
+                    sfx: Vec::new(),
+                    sfx_samples: HashMap::new(),
+                    bgm: None,
+                    muted: false,
+                };
+            }
         };
-        let (sfx, sfx_output) = Sink::new();
-        output.mixer().add(sfx_output);
+
+        let sfx = (0..4)
+            .map(|_| {
+                let (sink, source) = Sink::new();
+                output.mixer().add(source);
+                sink.set_volume(SFX_VOLUME);
+                sink
+            })
+            .collect();
         let (bgm, bgm_output) = Sink::new();
         output.mixer().add(bgm_output);
+        let sfx_samples = Self::load_sfx_samples();
+
         Self {
             _output: Some(output),
-            sfx: Some(sfx),
+            sfx,
+            sfx_samples,
             bgm: Some(bgm),
             muted: false,
         }
     }
 
-    fn volume() -> f32 {
-        1.0
+    fn load_sfx_samples() -> HashMap<(usize, usize), (u16, u32, Vec<f32>)> {
+        let mut samples = HashMap::new();
+        for sfx in ALL_SFX {
+            let asset = sfx.asset();
+            let key = (asset.as_ptr() as usize, asset.len());
+            if samples.contains_key(&key) {
+                continue;
+            }
+            match Decoder::new(Cursor::new(asset)) {
+                Ok(decoder) => {
+                    let channels = decoder.channels();
+                    let sample_rate = decoder.sample_rate();
+                    let mut data: Vec<f32> = decoder.collect();
+                    normalize_sfx(&mut data);
+                    samples.insert(key, (channels, sample_rate, data));
+                }
+                Err(error) => {
+                    eprintln!("Z-G OS UI : effet audio illisible ({sfx:?}) : {error}");
+                }
+            }
+        }
+        samples
     }
 }
 
@@ -210,11 +228,18 @@ impl AudioEngine for RodioAudio {
         if self.muted || sfx.is_bgm() {
             return;
         }
-        let Some(sink) = &self.sfx else {
+        let Some(sink) = self
+            .sfx
+            .iter()
+            .find(|sink| sink.empty())
+            .or_else(|| self.sfx.iter().min_by_key(|sink| sink.len()))
+        else {
             return;
         };
-        if let Ok(decoder) = Decoder::new(Cursor::new(sfx.asset())) {
-            sink.append(decoder);
+        let asset = sfx.asset();
+        let key = (asset.as_ptr() as usize, asset.len());
+        if let Some((channels, sample_rate, samples)) = self.sfx_samples.get(&key) {
+            sink.append(SamplesBuffer::new(*channels, *sample_rate, samples.clone()));
         }
     }
 
@@ -222,33 +247,51 @@ impl AudioEngine for RodioAudio {
         let Some(sink) = &self.bgm else {
             return;
         };
-        sink.clear();
-        if let Ok(decoder) = Decoder::new_looped(Cursor::new(BGM_HOME)) {
-            sink.append(decoder);
+        if sink.empty() {
+            match Decoder::new_looped(Cursor::new(BGM_HOME)) {
+                Ok(decoder) => sink.append(decoder),
+                Err(error) => {
+                    eprintln!("Z-G OS UI : musique de fond illisible : {error}");
+                    return;
+                }
+            }
         }
-        sink.set_volume(if self.muted { 0.0 } else { Self::volume() });
+        sink.set_volume(if self.muted { 0.0 } else { BGM_VOLUME });
         sink.play();
     }
 
     fn stop_bgm(&mut self) {
         if let Some(sink) = &self.bgm {
-            sink.stop();
+            sink.pause();
         }
     }
 
     fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
-        let volume = if muted { 0.0 } else { Self::volume() };
-        if let Some(sink) = &self.sfx {
-            sink.set_volume(volume);
+        let sfx_volume = if muted { 0.0 } else { SFX_VOLUME };
+        for sink in &self.sfx {
+            sink.set_volume(sfx_volume);
         }
         if let Some(sink) = &self.bgm {
-            sink.set_volume(volume);
+            sink.set_volume(if muted { 0.0 } else { BGM_VOLUME });
         }
     }
 
     fn is_muted(&self) -> bool {
         self.muted
+    }
+}
+
+fn normalize_sfx(samples: &mut [f32]) {
+    let peak = samples
+        .iter()
+        .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    if peak == 0.0 {
+        return;
+    }
+    let gain = (SFX_TARGET_PEAK / peak).min(SFX_MAX_GAIN);
+    for sample in samples {
+        *sample = (*sample * gain).clamp(-1.0, 1.0);
     }
 }
 
@@ -258,22 +301,40 @@ mod tests {
 
     #[test]
     fn assets_sont_integres_au_binaire() {
-        assert_eq!(&BGM_HOME[..4], b"OggS", "BGM au format OGG");
+        assert_eq!(&BGM_HOME[..4], b"fLaC", "BGM au format FLAC");
         assert_eq!(&CONFIRM[..4], b"RIFF", "SFX au format WAV");
+        let mut bgm = Decoder::new_looped(Cursor::new(BGM_HOME)).expect("BGM FLAC lisible");
+        assert!(bgm.next().is_some());
     }
 
     #[test]
     fn chaque_utilite_a_un_asset() {
         for sfx in [
             Sfx::FocusMove,
-            Sfx::Backspace,
-            Sfx::DialogNo,
+            Sfx::KeyboardFocus,
+            Sfx::Cancel,
+            Sfx::DialogOpen,
+            Sfx::Welcome,
             Sfx::OpenControlCenter,
-            Sfx::Screenshot,
-            Sfx::Logout,
+            Sfx::CloseControlCenter,
+            Sfx::Notification,
+            Sfx::ErrorTextBox,
         ] {
             assert!(!sfx.asset().is_empty());
         }
+    }
+
+    #[test]
+    fn actions_ui_distinctes_utilisent_des_assets_distincts() {
+        assert_ne!(Sfx::FocusMove.asset(), Sfx::Confirm.asset());
+        assert_ne!(Sfx::FocusMove.asset(), Sfx::KeyboardFocus.asset());
+        assert_ne!(Sfx::Cancel.asset(), Sfx::Confirm.asset());
+        assert_ne!(Sfx::Welcome.asset(), Sfx::Notification.asset());
+        assert_ne!(Sfx::ChangePanel.asset(), Sfx::OpenOptionMenu.asset());
+        assert_ne!(
+            Sfx::OpenControlCenter.asset(),
+            Sfx::CloseControlCenter.asset()
+        );
     }
 
     #[test]
@@ -283,5 +344,36 @@ mod tests {
         audio.set_muted(true);
         assert!(audio.is_muted());
         audio.play(Sfx::Confirm);
+    }
+
+    #[test]
+    fn normalisation_rend_un_effet_faible_audible_sans_ecretage() {
+        let mut samples = [0.04, -0.04, 0.0];
+        normalize_sfx(&mut samples);
+        assert!((samples[0].abs() - SFX_TARGET_PEAK).abs() < 1e-5);
+        assert!(samples.iter().all(|sample| sample.abs() <= 1.0));
+    }
+
+    #[test]
+    fn normalisation_limite_le_gain_pour_les_effets_tres_faibles() {
+        let mut samples = [0.001, -0.001];
+        normalize_sfx(&mut samples);
+        assert!((samples[0].abs() - SFX_MAX_GAIN * 0.001).abs() < 1e-5);
+    }
+
+    #[test]
+    fn tous_les_effets_sont_predecodes_et_normalises_une_fois() {
+        let samples = RodioAudio::load_sfx_samples();
+        for sfx in ALL_SFX {
+            let asset = sfx.asset();
+            let key = (asset.as_ptr() as usize, asset.len());
+            let (_, _, decoded) = samples
+                .get(&key)
+                .unwrap_or_else(|| panic!("effet non pré-décodé : {sfx:?}"));
+            assert!(!decoded.is_empty(), "effet vide : {sfx:?}");
+            assert!(decoded
+                .iter()
+                .all(|sample| sample.abs() <= SFX_TARGET_PEAK + 1e-4));
+        }
     }
 }

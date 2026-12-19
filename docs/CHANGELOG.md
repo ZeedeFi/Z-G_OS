@@ -1,5 +1,33 @@
 # Journal des modifications
 
+## Non publié — Refonte visuelle premium de `zos-ui`
+
+Modification du style uniquement : aucune logique de navigation, d'audio ni d'entrée n'a changé.
+Vérifications locales : `cargo fmt --all`, Clippy, les tests de bibliothèque (38 réussis) et
+`cargo build -p zos-ui` passent. La validation visuelle à l'écran reste à faire.
+
+### Ajouts
+- `zos-ui/src/fonts.rs` : Source Sans 3 (Light, Regular, Semibold, Bold) intégrée au binaire par
+  `include_bytes!`. Regular remplace la police proportionnelle d'egui ; les trois autres graisses
+  sont des familles nommées (`theme::font_light`, `font_semibold`, `font_bold`).
+- `zos-ui/assets/fonts/` : les quatre fichiers `.ttf` et le texte de la licence SIL OFL 1.1.
+- `theme.rs` : jetons `ink`, `hairline`, `hairline_lit`, `glass_panel` (ajouts, rien de retiré).
+
+### Modifications visuelles
+- Barre supérieure : onglet actif en semi-gras, soulignement dégradé blanc → cyan avec lueur,
+  horloge en semi-gras, bouton réglages cerclé d'un liseré.
+- Carrousel : titre en semi-gras avec ombre en trois couches ; état d'installation en pastille
+  (point lumineux, teinte d'état) ; séparateurs fins à la place des puces ; tuile active avec halo
+  coloré diffus, ombre feutrée et ombre de contact (flou natif) au lieu d'anneaux à gradins ;
+  tuiles en retrait assombries en dégradé vertical, avec ombre de contact.
+- Bouton principal : dégradé blanc nacré → bleu glacé, reflet calculé dans le dégradé (suit la
+  pilule sans déborder), halo et ombre de contact. Boutons fantômes avec arête éclairée.
+- Verre : panneaux du centre de contrôle (rayon 20, ombre en deux couches, reflet, arête
+  éclairée), tiroir Lutris (reflet), toast en capsule avec point d'état cyan.
+- Scène : vignettage (pied de page et bord gauche) pour la lisibilité des titres et du dock.
+- Démarrage : mot-symbole « Z-G OS » en Light ; veille : horloge en Light.
+- Bibliothèque : filtres et noms de jeux en semi-gras, ombre sous chaque carte.
+
 ## 0.5.4 — Configuration native Lutris exposée par ACS ; Ubuntu, Debian et leurs dérivés
 
 L'étiquette `v0.5.3` a été créée avant la fusion du bloc 2 : son archive source ne contient ni la

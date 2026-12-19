@@ -32,6 +32,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            zos_ui::fonts::install(&cc.egui_ctx);
             Ok(Box::new(zos_ui::ZosApp::new(input_rx)) as Box<dyn eframe::App>)
         }),
     )

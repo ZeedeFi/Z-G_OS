@@ -13,4 +13,4 @@ gilrs = "=0.11.2"
 # Décodage local des images (JPEG/PNG) pour les héros, icônes et logos. Aucun accès réseau.
 image = { version = "=0.25.9", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
-rodio = { version = "=0.21.1", default-features = false, features = ["playback", "vorbis", "wav"] }
+rodio = { version = "=0.21.1", default-features = false, features = ["playback", "wav", "flac"] }
