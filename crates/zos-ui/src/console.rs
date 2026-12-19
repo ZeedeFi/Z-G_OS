@@ -3799,6 +3799,9 @@ impl ConsoleScreen {
 
         // Zones cliquables des icônes (même taille que le cercle sélectionné, avec marge).
         let hit = 46.0;
+        // Le survol ne déplace la sélection que si la souris bouge réellement : à l'ouverture
+        // au clavier, un pointeur immobile posé sur un autre icône ne doit pas voler le focus.
+        let pointer_active = ui.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_click());
         let responses: Vec<_> = (0..n)
             .map(|i| {
                 ui.interact(
@@ -3808,7 +3811,11 @@ impl ConsoleScreen {
                 )
             })
             .collect();
-        let hovered_icon = responses.iter().position(|r| r.hovered() || r.clicked());
+        let hovered_icon = if pointer_active {
+            responses.iter().position(|r| r.hovered() || r.clicked())
+        } else {
+            None
+        };
         let clicked_icon = responses.iter().position(|r| r.clicked());
         if let Some(i) = hovered_icon {
             if self.control_focus != i {
@@ -3982,7 +3989,7 @@ impl ConsoleScreen {
                     Align2::RIGHT_CENTER,
                     "Entrée",
                     FontId::proportional(11.2),
-                    fade(theme::text_muted()),
+                    fade(theme::text_secondary()),
                 );
                 if resp.clicked() {
                     action_switch_account = true;
@@ -4033,10 +4040,12 @@ impl ConsoleScreen {
                         )
                     })
                     .collect();
-                if let Some(i) = row_resps.iter().position(|r| r.hovered() || r.clicked()) {
-                    if self.control_power_focus != i {
-                        self.control_power_focus = i;
-                        self.audio.play(Sfx::FocusMove);
+                if pointer_active {
+                    if let Some(i) = row_resps.iter().position(|r| r.hovered() || r.clicked()) {
+                        if self.control_power_focus != i {
+                            self.control_power_focus = i;
+                            self.audio.play(Sfx::FocusMove);
+                        }
                     }
                 }
                 if let Some(i) = row_resps.iter().position(|r| r.clicked()) {
