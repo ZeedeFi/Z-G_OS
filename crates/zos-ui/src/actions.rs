@@ -26,6 +26,8 @@ pub enum Action {
     Details,
     /// Bouton △ : bascule audio du concept.
     Mute,
+    /// Touche T / stick droit : change l'ordre de tri de la bibliothèque.
+    Sort,
     /// Sortie demandée depuis un menu (pas un bouton physique).
     Quit,
 }
@@ -46,6 +48,7 @@ pub fn action_from_button(button: Button) -> Option<Action> {
         // Concept premium : △ ouvre le centre de contrôle, Select bascule le son.
         Button::North => Some(Action::Start),
         Button::Select => Some(Action::Mute),
+        Button::RightThumb => Some(Action::Sort),
         _ => None,
     }
 }
@@ -87,6 +90,7 @@ mod tests {
             action_from_button(Button::LeftTrigger),
             Some(Action::PrevTab)
         );
+        assert_eq!(action_from_button(Button::RightThumb), Some(Action::Sort));
         assert_eq!(action_from_button(Button::Unknown), None);
     }
 }

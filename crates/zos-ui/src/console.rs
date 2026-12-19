@@ -18,11 +18,11 @@ use eframe::egui::{
 use crate::actions::Action;
 use crate::art;
 use crate::audio::{AudioEngine, Sfx};
-use crate::icons::{self, ControlGlyph, PsGlyph};
+use crate::icons::{self, ControlGlyph, OptionGlyph, PsGlyph};
 use crate::media::{self, MediaStore};
 use crate::model::{
-    ConsoleState, DrawerConfig, Layer, LibraryFilter, MediaImages, SettingsEntry, Tab, GAMES,
-    MEDIA, SETTINGS_SECTIONS,
+    ConsoleState, DrawerConfig, Layer, LibraryFilter, LibrarySort, MediaImages, SettingsEntry, Tab,
+    GAMES, MEDIA, SETTINGS_SECTIONS,
 };
 use crate::motion::{ease_out_cubic, Tween};
 use crate::theme;
@@ -51,6 +51,10 @@ const CC_ACCOUNT: usize = 2;
 const CC_SOUND: usize = 3;
 const CC_POWER: usize = 4;
 const CC_DURATION_SECS: f32 = 0.30;
+/// Durée de l'écran « Fermeture du jeu ou de l'application… ».
+const CLOSING_DURATION_SECS: f32 = 2.0;
+/// Nombre de colonnes de la grille de la bibliothèque (comme la bibliothèque PS5).
+const LIBRARY_COLS: usize = 5;
 
 /// Entrée de la coque d'accueil après l'écran de démarrage : le carrousel arrive du bas-droite.
 /// À l'arrivée, le message système « Logged in to Z OS » est affiché et l'audio de bienvenue
@@ -262,6 +266,59 @@ struct SettingsPopover {
     options: &'static [&'static str],
 }
 
+/// Actions du menu d'options d'un jeu (façon PS5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptionAction {
+    Launch,
+    Close,
+    CheckUpdates,
+    Manage,
+    Delete,
+    Info,
+    Copyright,
+    Version,
+}
+
+/// Entrées affichées du menu d'options d'un jeu.
+fn game_option_entries(running: bool) -> [(OptionAction, &'static str, OptionGlyph); 7] {
+    [
+        if running {
+            (OptionAction::Close, "Fermer le jeu", OptionGlyph::Close)
+        } else {
+            (OptionAction::Launch, "Lancer le jeu", OptionGlyph::Play)
+        },
+        (
+            OptionAction::CheckUpdates,
+            "Vérifier les mises à jour",
+            OptionGlyph::Updates,
+        ),
+        (
+            OptionAction::Manage,
+            "Gérer le contenu du jeu",
+            OptionGlyph::Content,
+        ),
+        (OptionAction::Delete, "Supprimer", OptionGlyph::Delete),
+        (OptionAction::Info, "Informations", OptionGlyph::Info),
+        (
+            OptionAction::Copyright,
+            "Notes de propriété intellectuelle",
+            OptionGlyph::Copyright,
+        ),
+        (
+            OptionAction::Version,
+            "Version du jeu",
+            OptionGlyph::Version,
+        ),
+    ]
+}
+
+/// Menu d'options ouvert sur un jeu de la bibliothèque.
+#[derive(Debug, Clone, Copy)]
+struct GameOptions {
+    game: usize,
+    focus: usize,
+}
+
 /// Interface console branchée sur un moteur audio abstrait.
 pub struct ConsoleScreen {
     state: ConsoleState,
@@ -287,6 +344,14 @@ pub struct ConsoleScreen {
     last_status: String,
     popover: Option<SettingsPopover>,
     popover_anchor: Option<Rect>,
+    /// Menu d'options PS5 d'un jeu (bibliothèque).
+    options: Option<GameOptions>,
+    /// Écran de fermeture d'un jeu : début, jeu concerné et écran de retour.
+    closing_started: Option<Instant>,
+    closing_game: Option<usize>,
+    closing_return: Layer,
+    /// Écran de retour après le fondu de lancement (accueil ou application Bibliothèque).
+    launch_return: Layer,
     hold_boot: bool,
     /// État d'installation par jeu (les jaquettes de démo sont statiques).
     installed: Vec<bool>,
@@ -330,6 +395,11 @@ impl ConsoleScreen {
             last_status,
             popover: None,
             popover_anchor: None,
+            options: None,
+            closing_started: None,
+            closing_game: None,
+            closing_return: Layer::Home,
+            launch_return: Layer::Home,
             hold_boot: false,
             installed: GAMES.iter().map(|game| game.installed).collect(),
             op_started: None,
@@ -360,10 +430,21 @@ impl ConsoleScreen {
         self.state.settings_option_index = 0;
         self.state.settings_focus_right = false;
         self.state.library_filter = LibraryFilter::All;
+        self.state.library_sort = LibrarySort::Recent;
+        self.state.library_index = 0;
+        self.state.library_scroll = 0;
+        self.state.library_filter_focus = false;
+        self.state.library_app_focus = false;
+        self.state.running_game = None;
         self.state.drawer = DrawerConfig::default();
         self.state.ambient = true;
         self.popover = None;
         self.popover_anchor = None;
+        self.options = None;
+        self.closing_started = None;
+        self.closing_game = None;
+        self.closing_return = Layer::Home;
+        self.launch_return = Layer::Home;
         self.toast_until = None;
         self.hold_boot = false;
         self.installed = GAMES.iter().map(|game| game.installed).collect();
@@ -431,7 +512,41 @@ impl ConsoleScreen {
                 self.carousel_position = 2;
                 self.scroll = Tween::new(carousel_scroll_target(2), 0.42);
             }
-            "library" => self.state.tab = Tab::Library,
+            "library" => {
+                self.state.layer = Layer::Library;
+                self.state.library_index = 0;
+            }
+            "library-b" => {
+                self.state.layer = Layer::Library;
+                self.state.library_index = 1;
+            }
+            "library-filters" => {
+                self.state.layer = Layer::Library;
+                self.state.library_index = 0;
+                self.state.library_filter_focus = true;
+            }
+            "library-options" => {
+                self.state.layer = Layer::Library;
+                self.state.library_index = 0;
+                self.state.running_game = Some(0);
+                self.options = Some(GameOptions { game: 0, focus: 0 });
+            }
+            "home-library" => {
+                self.state.layer = Layer::Home;
+                let last = GAMES.len() - 1;
+                self.state.game_index = last;
+                self.state.library_app_focus = true;
+                self.carousel_position = GAMES.len() as isize;
+                self.scroll = Tween::new(carousel_scroll_target(self.carousel_position), 0.42);
+            }
+            "closing" => {
+                self.state.layer = Layer::Closing;
+                self.state.library_index = 0;
+                self.state.running_game = Some(0);
+                self.closing_game = Some(0);
+                self.closing_return = Layer::Library;
+                self.closing_started = Some(now - Duration::from_millis(420));
+            }
             "settings" => {
                 self.state.tab = Tab::Settings;
             }
@@ -553,7 +668,11 @@ impl ConsoleScreen {
         if self.state.layer != Layer::Launch {
             return;
         }
-        self.state.layer = Layer::Home;
+        self.state.layer = self.launch_return;
+        if self.launch_return == Layer::Library {
+            self.state.library_filter_focus = false;
+            self.clamp_library_selection();
+        }
         self.launch_started = None;
         self.audio.play(Sfx::Cancel);
     }
@@ -670,6 +789,11 @@ impl ConsoleScreen {
     }
 
     fn switch_tab(&mut self, tab: Tab, now: Instant) {
+        self.switch_tab_with_sound(tab, now, Sfx::ChangePanel);
+    }
+
+    /// Change d'onglet avec un son dédié (clic d'onglet, gâchette suivante/précédente).
+    fn switch_tab_with_sound(&mut self, tab: Tab, now: Instant, sound: Sfx) {
         if self.state.tab == tab {
             return;
         }
@@ -680,6 +804,7 @@ impl ConsoleScreen {
         let new = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
         let previous_hero = self.current_media().hero;
         self.popover = None;
+        self.state.library_app_focus = false;
         self.state.tab = tab;
         match tab {
             Tab::Games => {
@@ -699,24 +824,28 @@ impl ConsoleScreen {
         self.begin_hero_transition(previous_hero, now);
         self.start_veil(now, if new >= old { 1.0 } else { -1.0 });
         self.state.status = format!("Onglet : {}", tab.label());
-        self.audio.play(Sfx::ChangePanel);
+        self.audio.play(sound);
     }
 
     fn step_carousel(&mut self, games: bool, direction: isize, now: Instant) {
-        let len = if games { GAMES.len() } else { MEDIA.len() };
-        let current = if games {
-            self.state.game_index
-        } else {
-            self.state.media_index
-        };
-        let next = next_carousel_index(current, direction, len);
         let previous_hero = self.current_media().hero;
         if games {
-            self.state.game_index = next;
+            // Les jeux sont suivis de la tuile-application « Bibliothèque de jeux ».
+            let total = (GAMES.len() + 1) as isize;
+            let next_position = self.carousel_position.saturating_add(direction);
+            let next_mod = next_position.rem_euclid(total) as usize;
+            if next_mod == GAMES.len() {
+                self.state.library_app_focus = true;
+            } else {
+                self.state.library_app_focus = false;
+                self.state.game_index = next_mod;
+            }
+            self.carousel_position = next_position;
         } else {
+            let next = next_carousel_index(self.state.media_index, direction, MEDIA.len());
             self.state.media_index = next;
+            self.carousel_position = self.carousel_position.saturating_add(direction);
         }
-        self.carousel_position = self.carousel_position.saturating_add(direction);
         self.begin_hero_transition(previous_hero, now);
         self.scroll
             .to(carousel_scroll_target(self.carousel_position), now);
@@ -735,21 +864,22 @@ impl ConsoleScreen {
         self.popover = None;
         match self.state.tab {
             Tab::Games => {
+                if self.state.library_app_focus {
+                    self.open_library(now);
+                    return;
+                }
                 let index = self.state.game_index.min(GAMES.len() - 1);
                 if !self.game_installed(index) {
                     // Comme dans le concept : un jeu non installé ouvre le tiroir Lutris.
                     self.open_drawer(now);
                     return;
                 }
+                self.state.running_game = Some(index);
                 self.start_launch(GAMES[index].title, now);
             }
             Tab::Media => {
                 let index = self.state.media_index.min(MEDIA.len() - 1);
                 self.start_launch(MEDIA[index].title, now);
-            }
-            Tab::Library => {
-                self.state.status = "Bibliothèque : lecture seule (pga.db)".to_owned();
-                self.audio.play(Sfx::Notification);
             }
             Tab::Settings => self.handle_settings_confirm(),
         }
@@ -758,6 +888,11 @@ impl ConsoleScreen {
     fn start_launch(&mut self, title: &str, now: Instant) {
         self.popover = None;
         self.op_started = None;
+        self.launch_return = if self.state.layer == Layer::Library {
+            Layer::Library
+        } else {
+            Layer::Home
+        };
         self.state.layer = Layer::Launch;
         self.launch_started = Some(now);
         self.state.status = format!("Lancement : {title}");
@@ -821,13 +956,14 @@ impl ConsoleScreen {
         let index = self.state.game_index.min(GAMES.len() - 1);
         let game = GAMES[index];
         if self.game_installed(index) {
+            self.state.running_game = Some(index);
             self.start_launch(game.title, now);
         } else {
             self.state.drawer.running = true;
             self.state.drawer.progress = 0.0;
             self.op_started = Some(now);
             self.state.status = "Installation via le pont...".to_owned();
-            self.audio.play(Sfx::DialogOpen);
+            self.audio.play(Sfx::OpenOptionMenu);
         }
     }
 
@@ -850,7 +986,7 @@ impl ConsoleScreen {
             self.state.drawer.progress = 0.0;
             self.op_started = None;
             self.state.status = format!("{} installé", GAMES[index].title);
-            self.audio.play(Sfx::Notification);
+            self.audio.play(Sfx::AchievementToast);
             return false;
         }
         true
@@ -1115,6 +1251,389 @@ impl ConsoleScreen {
         }
     }
 
+    /// Jeux visibles dans la bibliothèque, filtrés puis triés.
+    fn library_items(&self) -> Vec<usize> {
+        let mut items: Vec<usize> = GAMES
+            .iter()
+            .enumerate()
+            .filter(|(index, game)| match self.state.library_filter {
+                LibraryFilter::All => true,
+                LibraryFilter::Installed => self.game_installed(*index),
+                LibraryFilter::Wine => !game.is_native(),
+                LibraryFilter::Native => game.is_native(),
+            })
+            .map(|(index, _)| index)
+            .collect();
+        match self.state.library_sort {
+            LibrarySort::Recent => {}
+            LibrarySort::Alpha => items.sort_by(|a, b| {
+                GAMES[*a]
+                    .title
+                    .to_lowercase()
+                    .cmp(&GAMES[*b].title.to_lowercase())
+            }),
+            LibrarySort::Hours => items.sort_by(|a, b| {
+                let hours = |title: &str| -> f32 {
+                    title.trim_end_matches(" h").parse::<f32>().unwrap_or(0.0)
+                };
+                hours(GAMES[*b].hours)
+                    .partial_cmp(&hours(GAMES[*a].hours))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        }
+        items
+    }
+
+    /// Garde une sélection visible après un changement de filtre, de tri ou une suppression.
+    fn clamp_library_selection(&mut self) {
+        let items = self.library_items();
+        if items.is_empty() {
+            return;
+        }
+        if !items.contains(&self.state.library_index) {
+            self.state.library_index = items[0];
+        }
+    }
+
+    /// Ouvre l'application « Bibliothèque de jeux » depuis l'accueil.
+    fn open_library(&mut self, now: Instant) {
+        let previous_hero = self.current_media().hero;
+        self.options = None;
+        self.popover = None;
+        self.state.layer = Layer::Library;
+        self.state.library_filter_focus = false;
+        let items = self.library_items();
+        if items.contains(&self.state.game_index) {
+            self.state.library_index = self.state.game_index;
+        } else {
+            self.state.library_index = items.first().copied().unwrap_or(0);
+        }
+        self.state.library_scroll = 0;
+        self.begin_hero_transition(previous_hero, now);
+        self.state.status = "Application : Bibliothèque de jeux".to_owned();
+        self.audio.play(Sfx::OpenOptionMenu);
+    }
+
+    /// Referme la bibliothèque et retrouve l'accueil, jeu sélectionné aligné sur la grille.
+    fn close_library(&mut self, now: Instant) {
+        let selected = self.state.library_index.min(GAMES.len() - 1);
+        self.options = None;
+        self.state.layer = Layer::Home;
+        self.state.tab = Tab::Games;
+        self.state.library_filter_focus = false;
+        self.state.library_app_focus = false;
+        self.state.game_index = selected;
+        self.carousel_position = selected as isize;
+        self.scroll = Tween::new(carousel_scroll_target(self.carousel_position), 0.42);
+        self.start_veil(now, -1.0);
+        self.state.status = "Accueil".to_owned();
+        self.audio.play(Sfx::CloseOptionMenu);
+    }
+
+    fn select_library(&mut self, target: usize, now: Instant) {
+        if target == self.state.library_index {
+            return;
+        }
+        let previous_hero = self.current_media().hero;
+        self.state.library_index = target;
+        self.begin_hero_transition(previous_hero, now);
+        self.audio.play(Sfx::FocusMove);
+    }
+
+    /// Lance le jeu sélectionné depuis la bibliothèque (ou ouvre Lutris s'il n'est pas installé).
+    fn launch_library_game(&mut self, index: usize, now: Instant) {
+        self.options = None;
+        let index = index.min(GAMES.len() - 1);
+        if !self.game_installed(index) {
+            self.state.game_index = index;
+            self.open_drawer(now);
+            return;
+        }
+        self.state.running_game = Some(index);
+        self.state.game_index = index;
+        self.start_launch(GAMES[index].title, now);
+    }
+
+    /// Démarre l'écran « Fermeture du jeu ou de l'application… » (façon PS5).
+    fn start_closing(&mut self, game: usize, now: Instant) {
+        let game = game.min(GAMES.len() - 1);
+        let return_layer = match self.state.layer {
+            Layer::Library => Layer::Library,
+            _ => Layer::Home,
+        };
+        self.options = None;
+        self.popover = None;
+        self.state.layer = Layer::Closing;
+        self.closing_game = Some(game);
+        self.closing_return = return_layer;
+        self.closing_started = Some(now);
+        self.state.status = format!("Fermeture de {}", GAMES[game].title);
+        self.audio.play(Sfx::CloseOptionMenu);
+    }
+
+    fn closing_progress(&self, now: Instant) -> f32 {
+        self.closing_started
+            .map(|started| {
+                (now.saturating_duration_since(started).as_secs_f32() / CLOSING_DURATION_SECS)
+                    .clamp(0.0, 1.0)
+            })
+            .unwrap_or(1.0)
+    }
+
+    fn finish_closing(&mut self, _now: Instant) {
+        if self.state.layer != Layer::Closing {
+            return;
+        }
+        let closed = self.closing_game.or(self.state.running_game);
+        self.closing_started = None;
+        self.closing_game = None;
+        self.state.running_game = None;
+        let return_layer = match self.closing_return {
+            Layer::Library => Layer::Library,
+            _ => Layer::Home,
+        };
+        if return_layer == Layer::Library {
+            if let Some(index) = closed {
+                self.state.library_index = index.min(GAMES.len() - 1);
+            }
+            self.state.layer = Layer::Library;
+            self.state.library_filter_focus = false;
+            self.state.tab = Tab::Games;
+        } else {
+            self.state.layer = Layer::Home;
+        }
+        self.state.status = closed
+            .map(|index| format!("{} fermé", GAMES[index].title))
+            .unwrap_or_else(|| "Jeu fermé".to_owned());
+        self.audio.play(Sfx::Notification);
+    }
+
+    fn open_options_for_selected(&mut self) {
+        let game = self.state.library_index.min(GAMES.len() - 1);
+        self.options = Some(GameOptions { game, focus: 0 });
+        self.audio.play(Sfx::OpenOptionMenu);
+    }
+
+    /// Navigue dans le menu d'options PS5 d'un jeu.
+    fn handle_options(&mut self, action: Action, now: Instant) -> bool {
+        let Some(mut menu) = self.options else {
+            return false;
+        };
+        let game = menu.game.min(GAMES.len() - 1);
+        let entries = game_option_entries(self.state.running_game == Some(game));
+        let len = entries.len();
+        match action {
+            Action::Up => {
+                menu.focus = (menu.focus + len - 1) % len;
+                self.options = Some(menu);
+                self.audio.play(Sfx::FocusMove);
+            }
+            Action::Down => {
+                menu.focus = (menu.focus + 1) % len;
+                self.options = Some(menu);
+                self.audio.play(Sfx::FocusMove);
+            }
+            Action::Accept => {
+                let (option, _, _) = entries[menu.focus.min(len - 1)];
+                self.run_option_action(option, game, now);
+            }
+            Action::Back | Action::Start => {
+                self.options = None;
+                self.audio.play(Sfx::CloseOptionMenu);
+            }
+            Action::Mute => self.toggle_mute(),
+            _ => {}
+        }
+        false
+    }
+
+    fn run_option_action(&mut self, action: OptionAction, game: usize, now: Instant) {
+        let game = game.min(GAMES.len() - 1);
+        let entry = GAMES[game];
+        match action {
+            OptionAction::Launch => self.launch_library_game(game, now),
+            OptionAction::Close => self.start_closing(game, now),
+            OptionAction::CheckUpdates => {
+                self.options = None;
+                self.state.status = if self.game_installed(game) {
+                    format!("{} : vous disposez de la dernière version", entry.title)
+                } else {
+                    format!("{} n'est pas installé", entry.title)
+                };
+                self.audio.play(Sfx::Notification);
+            }
+            OptionAction::Manage => {
+                self.options = None;
+                self.state.tab = Tab::Games;
+                self.state.game_index = game;
+                self.open_drawer(now);
+            }
+            OptionAction::Delete => {
+                self.options = None;
+                if self.state.running_game == Some(game) {
+                    self.state.status = format!("{} est en cours d'exécution", entry.title);
+                    self.audio.play(Sfx::Cancel);
+                } else if self.game_installed(game) {
+                    if game < self.installed.len() {
+                        self.installed[game] = false;
+                    }
+                    self.state.status = format!("{} supprimé (simulation)", entry.title);
+                    self.clamp_library_selection();
+                    self.audio.play(Sfx::Cancel);
+                } else {
+                    self.state.status = format!("{} n'est pas installé", entry.title);
+                    self.audio.play(Sfx::DialogNeutral);
+                }
+            }
+            OptionAction::Info => {
+                self.options = None;
+                self.state.status = format!(
+                    "{} · {} · {} de jeu · {}",
+                    entry.title,
+                    if entry.is_native() {
+                        "Natif Linux"
+                    } else {
+                        "PC (Wine / Proton)"
+                    },
+                    entry.hours,
+                    if self.game_installed(game) {
+                        "Installé"
+                    } else {
+                        "Non installé"
+                    }
+                );
+                self.audio.play(Sfx::DialogNeutral);
+            }
+            OptionAction::Copyright => {
+                self.options = None;
+                self.state.status = format!(
+                    "{} · © 2026 Éditeur du jeu · Tous droits réservés (démonstration)",
+                    entry.title
+                );
+                self.audio.play(Sfx::DialogNeutral);
+            }
+            OptionAction::Version => {
+                self.options = None;
+                self.state.status = format!("{} · version 1.0.0 · {}", entry.title, entry.runner);
+                self.audio.play(Sfx::DialogNeutral);
+            }
+        }
+    }
+
+    /// Navigation clavier/manette dans l'application Bibliothèque de jeux.
+    fn handle_library(&mut self, action: Action, now: Instant) -> bool {
+        if matches!(action, Action::Mute) {
+            self.toggle_mute();
+            return false;
+        }
+        if self.options.is_some() {
+            return self.handle_options(action, now);
+        }
+        match action {
+            Action::Back => {
+                if self.state.library_filter_focus {
+                    self.state.library_filter_focus = false;
+                    self.audio.play(Sfx::FocusMove);
+                } else {
+                    self.close_library(now);
+                }
+                return false;
+            }
+            Action::Sort => {
+                self.state.library_sort = self.state.library_sort.next();
+                self.state.library_scroll = 0;
+                self.clamp_library_selection();
+                self.state.status = format!("Tri : {}", self.state.library_sort.label());
+                self.audio.play(Sfx::SliderDown);
+                return false;
+            }
+            _ => {}
+        }
+        let items = self.library_items();
+        if items.is_empty() {
+            return false;
+        }
+        if self.state.library_filter_focus {
+            match action {
+                Action::Left | Action::Right => {
+                    let dir = if matches!(action, Action::Right) {
+                        1isize
+                    } else {
+                        -1isize
+                    };
+                    let index = LibraryFilter::ALL
+                        .iter()
+                        .position(|f| *f == self.state.library_filter)
+                        .unwrap_or(0) as isize;
+                    let count = LibraryFilter::ALL.len() as isize;
+                    self.state.library_filter =
+                        LibraryFilter::ALL[(index + dir).rem_euclid(count) as usize];
+                    self.state.library_scroll = 0;
+                    self.clamp_library_selection();
+                    self.state.status = format!("Filtre : {}", self.state.library_filter.label());
+                    self.audio.play(if dir > 0 {
+                        Sfx::SliderDown
+                    } else {
+                        Sfx::SliderUp
+                    });
+                }
+                Action::Down | Action::Up | Action::Accept => {
+                    self.state.library_filter_focus = false;
+                    self.audio.play(Sfx::FocusMove);
+                }
+                Action::Details | Action::Start => {
+                    self.state.library_filter_focus = false;
+                    self.open_options_for_selected();
+                }
+                _ => {}
+            }
+            return false;
+        }
+        let current = items
+            .iter()
+            .position(|index| *index == self.state.library_index)
+            .unwrap_or(0);
+        match action {
+            Action::Left | Action::Right => {
+                let dir = if matches!(action, Action::Right) {
+                    1isize
+                } else {
+                    -1isize
+                };
+                let next = (current as isize + dir).rem_euclid(items.len() as isize) as usize;
+                self.select_library(items[next], now);
+            }
+            Action::Up => {
+                if current < LIBRARY_COLS {
+                    self.state.library_filter_focus = true;
+                    self.audio.play(Sfx::FocusMove);
+                } else {
+                    self.select_library(items[current - LIBRARY_COLS], now);
+                }
+            }
+            Action::Down => {
+                if current + LIBRARY_COLS < items.len() {
+                    self.select_library(items[current + LIBRARY_COLS], now);
+                }
+            }
+            Action::Accept => {
+                self.launch_library_game(self.state.library_index, now);
+            }
+            Action::Details | Action::Start => self.open_options_for_selected(),
+            _ => {}
+        }
+        false
+    }
+
+    fn handle_closing(&mut self, action: Action, now: Instant) -> bool {
+        match action {
+            Action::Mute => self.toggle_mute(),
+            Action::Accept | Action::Back | Action::Start => self.finish_closing(now),
+            _ => {}
+        }
+        false
+    }
+
     /// Traite une action. Renvoie `true` si l'application doit se fermer.
     pub fn handle(&mut self, action: Action, now: Instant) -> bool {
         if matches!(action, Action::Quit) {
@@ -1144,6 +1663,8 @@ impl ConsoleScreen {
             Layer::Control => return self.handle_control(action, now),
             Layer::Standby => return false,
             Layer::Drawer => return self.handle_drawer(action, now),
+            Layer::Library => return self.handle_library(action, now),
+            Layer::Closing => return self.handle_closing(action, now),
             Layer::Launch => {
                 if matches!(action, Action::Back | Action::Accept) {
                     self.finish_launch();
@@ -1160,11 +1681,11 @@ impl ConsoleScreen {
         match action {
             Action::NextTab => {
                 let next = self.state.tab.next();
-                self.switch_tab(next, now);
+                self.switch_tab_with_sound(next, now, Sfx::TabNext);
             }
             Action::PrevTab => {
                 let prev = self.state.tab.prev();
-                self.switch_tab(prev, now);
+                self.switch_tab_with_sound(prev, now, Sfx::TabPrev);
             }
             Action::Left | Action::Right => {
                 let dir = if matches!(action, Action::Right) {
@@ -1175,18 +1696,6 @@ impl ConsoleScreen {
                 match self.state.tab {
                     Tab::Games => self.step_carousel(true, dir, now),
                     Tab::Media => self.step_carousel(false, dir, now),
-                    Tab::Library => {
-                        let index = LibraryFilter::ALL
-                            .iter()
-                            .position(|f| *f == self.state.library_filter)
-                            .unwrap_or(0) as isize;
-                        let count = LibraryFilter::ALL.len() as isize;
-                        self.state.library_filter =
-                            LibraryFilter::ALL[(index + dir).rem_euclid(count) as usize];
-                        self.state.status =
-                            format!("Filtre : {}", self.state.library_filter.label());
-                        self.audio.play(Sfx::FocusMove);
-                    }
                     Tab::Settings => self.handle_settings_dir(action),
                 }
             }
@@ -1197,7 +1706,6 @@ impl ConsoleScreen {
             }
             Action::Accept => match self.state.tab {
                 Tab::Games | Tab::Media => self.launch_current(now),
-                Tab::Library => self.launch_current(now),
                 Tab::Settings => self.handle_settings_confirm(),
             },
             Action::Back => match self.state.tab {
@@ -1208,7 +1716,7 @@ impl ConsoleScreen {
                 }
             },
             Action::Details => {
-                if self.state.tab == Tab::Games {
+                if self.state.tab == Tab::Games && !self.state.library_app_focus {
                     self.open_drawer(now);
                 }
             }
@@ -1218,6 +1726,7 @@ impl ConsoleScreen {
             Action::Mute => {
                 self.toggle_mute();
             }
+            Action::Sort => {}
             Action::Quit => return true,
         }
         false
@@ -1371,29 +1880,6 @@ fn launch_breath_scale(elapsed: f32, ambient: bool) -> f32 {
 
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
-}
-
-/// Verre fort du tiroir / centre de contrôle.
-///
-/// Le concept utilise `background: rgba(9,13,22,.92)` + `backdrop-filter: blur(28px)`.
-/// egui ne fournit pas de flou d'arrière-plan : on renforce l'opacité de la même teinte
-/// (alpha effectif ≈ 0,98) pour que la coque en retrait ne transparaisse pas à travers le verre.
-fn paint_strong_glass(painter: &Painter, rect: Rect, radius: CornerRadius) {
-    painter.rect_filled(rect, radius, theme::surface_glass_strong());
-    painter.rect_filled(rect, radius, rgba(9, 13, 22, 184));
-    // Reflet de verre : voile clair qui s'éteint vers le bas, puis arête éclairée en haut.
-    let sheen_h = (rect.height() * 0.30).min(220.0);
-    art::gradient_vertical(
-        painter,
-        Rect::from_min_size(rect.min, Vec2::new(rect.width(), sheen_h)),
-        rgba(255, 255, 255, 12),
-        rgba(255, 255, 255, 0),
-    );
-    painter.hline(
-        rect.x_range(),
-        rect.top() + 0.5,
-        Stroke::new(1.0, theme::hairline_lit()),
-    );
 }
 
 /// Vignettage de la scène : pied de page sombre (lisibilité du dock) et bord gauche adouci
@@ -1555,44 +2041,210 @@ fn paint_primary_button(
     );
 }
 
-/// Contour de focus officiel PS5 : halo diffus, liseré lumineux haut/bas et dégradé horizontal.
-fn paint_focus_row(painter: &Painter, rect: Rect) {
-    let radius = CornerRadius::same(10);
-    paint_soft_shadow(painter, rect, radius, rgba(255, 255, 255, 12), 20.0);
-    painter.rect_filled(rect, radius, rgba(255, 255, 255, 10));
-    let inner = rect.shrink2(Vec2::new(5.0, 1.0));
-    let mid_x = inner.center().x;
-    art::gradient_quad(
+/// Pastille blanche de focus des menus PS5 (ligne active des réglages, options, tiroir).
+fn paint_focus_pill(painter: &Painter, rect: Rect) {
+    let radius = CornerRadius::same(12);
+    paint_soft_shadow(
         painter,
-        Rect::from_min_max(inner.min, egui::pos2(mid_x, inner.max.y)),
-        rgba(255, 255, 255, 8),
-        rgba(255, 255, 255, 28),
-        rgba(255, 255, 255, 8),
-        rgba(255, 255, 255, 28),
+        rect.expand(1.0),
+        radius,
+        rgba(255, 255, 255, 42),
+        16.0,
     );
-    art::gradient_quad(
-        painter,
-        Rect::from_min_max(egui::pos2(mid_x, inner.min.y), inner.max),
-        rgba(255, 255, 255, 28),
-        rgba(255, 255, 255, 8),
-        rgba(255, 255, 255, 28),
-        rgba(255, 255, 255, 8),
-    );
+    painter.rect_filled(rect, radius, rgba(246, 248, 252, 243));
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0, rgba(255, 255, 255, 170)),
+        Stroke::new(1.0, Color32::WHITE),
         StrokeKind::Inside,
     );
     painter.hline(
         rect.x_range().shrink(10.0),
         rect.top() + 1.0,
-        Stroke::new(1.0, rgba(255, 255, 255, 217)),
+        Stroke::new(1.0, Color32::WHITE),
+    );
+}
+
+/// Ligne focalisée des menus : pastille blanche façon PS5 (le texte passe en encre sombre).
+fn paint_focus_row(painter: &Painter, rect: Rect) {
+    paint_focus_pill(painter, rect);
+}
+
+/// Ligne de menu d'options PS5 : icône vectorielle à gauche, libellé, coche éventuelle à droite.
+fn paint_ps5_menu_row(
+    painter: &Painter,
+    rect: Rect,
+    glyph: Option<OptionGlyph>,
+    label: &str,
+    focused: bool,
+    selected: bool,
+    size: f32,
+) {
+    let text_color = if focused {
+        theme::dark_text()
+    } else {
+        rgba(246, 248, 252, 240)
+    };
+    let icon_color = if focused {
+        theme::dark_text()
+    } else {
+        rgba(246, 248, 252, 226)
+    };
+    if focused {
+        paint_focus_pill(painter, rect);
+    }
+    let text_x = if let Some(glyph) = glyph {
+        icons::paint_option_icon(
+            painter,
+            egui::pos2(rect.left() + 26.0, rect.center().y),
+            22.0,
+            glyph,
+            icon_color,
+        );
+        rect.left() + 50.0
+    } else {
+        rect.left() + 18.0
+    };
+    painter.text(
+        egui::pos2(text_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(size),
+        text_color,
+    );
+    if selected {
+        let check_color = if focused {
+            theme::dark_text()
+        } else {
+            Color32::WHITE
+        };
+        icons::paint_check(
+            painter,
+            egui::pos2(rect.right() - 22.0, rect.center().y),
+            check_color,
+        );
+    }
+}
+
+/// Carte de verre sombre des menus PS5 (options, réglages, centre de contrôle, tiroir) :
+/// ombre en deux couches, reflet vertical, liseré et arête supérieure éclairée.
+fn paint_ps5_panel(painter: &Painter, rect: Rect, radius: CornerRadius, alpha: f32) {
+    let a = |v: f32| (v * alpha).round().clamp(0.0, 255.0) as u8;
+    let shadow_radius = CornerRadius::same(radius.nw.saturating_add(4));
+    paint_soft_shadow(
+        painter,
+        rect.translate(Vec2::new(0.0, 22.0)),
+        shadow_radius,
+        rgba(0, 0, 0, a(150.0)),
+        46.0,
+    );
+    paint_soft_shadow(
+        painter,
+        rect.translate(Vec2::new(0.0, 4.0)),
+        radius,
+        rgba(0, 0, 0, a(90.0)),
+        12.0,
+    );
+    painter.rect_filled(rect, radius, rgba(13, 17, 27, a(247.0)));
+    art::rounded_gradient(painter, rect, radius.nw as f32, 16, |pos| {
+        let f = ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        if f < 0.42 {
+            rgba(
+                255,
+                255,
+                255,
+                (14.0 * alpha * (1.0 - f / 0.42)).round().clamp(0.0, 255.0) as u8,
+            )
+        } else {
+            rgba(255, 255, 255, 0)
+        }
+    });
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, rgba(255, 255, 255, a(44.0))),
+        StrokeKind::Inside,
     );
     painter.hline(
-        rect.x_range().shrink(10.0),
-        rect.bottom() - 1.0,
-        Stroke::new(1.0, rgba(255, 255, 255, 217)),
+        rect.x_range().shrink(18.0),
+        rect.top() + 1.0,
+        Stroke::new(1.0, rgba(255, 255, 255, a(70.0))),
+    );
+}
+
+/// Tuile-application « Bibliothèque de jeux » : dégradé bleu et grille 3×3 blanche.
+fn paint_library_app_tile(painter: &Painter, rect: Rect, radius: f32) {
+    art::rounded_gradient(painter, rect, radius, 18, |pos| {
+        let f = ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        theme::mix(rgba(37, 99, 235, 255), rgba(7, 14, 32, 255), f)
+    });
+    let center = rect.center();
+    let cell = rect.width() * 0.135;
+    let gap = rect.width() * 0.062;
+    let total = cell * 3.0 + gap * 2.0;
+    let origin = center - Vec2::splat(total * 0.5);
+    let cell_radius = CornerRadius::same((cell * 0.24).round().clamp(0.0, 255.0) as u8);
+    for row in 0..3 {
+        for col in 0..3 {
+            let cell_rect = Rect::from_min_size(
+                origin + Vec2::new(col as f32 * (cell + gap), row as f32 * (cell + gap)),
+                Vec2::splat(cell),
+            );
+            painter.rect_filled(cell_rect, cell_radius, rgba(255, 255, 255, 236));
+        }
+    }
+}
+
+/// Cartouche plateforme de la tuile sélectionnée (façon badge « PS4 » de la bibliothèque PS5).
+fn paint_platform_badge(painter: &Painter, tile: Rect, label: &str) {
+    let font = theme::font_semibold(10.56);
+    let text_w = text_size_font(painter, label, font.clone()).x;
+    let badge = Rect::from_min_size(
+        egui::pos2(tile.right() - text_w - 24.0, tile.bottom() - 28.0),
+        Vec2::new(text_w + 14.0, 20.0),
+    );
+    painter.rect_filled(badge, CornerRadius::same(4), rgba(6, 8, 13, 224));
+    painter.rect_stroke(
+        badge,
+        CornerRadius::same(4),
+        Stroke::new(1.0, rgba(255, 255, 255, 160)),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        Color32::WHITE,
+    );
+}
+
+/// Pastille d'état « En cours » (jeu lancé) en haut à gauche d'une tuile.
+fn paint_game_state_badge(painter: &Painter, tile: Rect, label: &str, color: Color32) {
+    let font = theme::font_semibold(10.88);
+    let text_w = text_size_font(painter, label, font.clone()).x;
+    let badge = Rect::from_min_size(
+        egui::pos2(tile.left() + 8.0, tile.top() + 8.0),
+        Vec2::new(text_w + 26.0, 22.0),
+    );
+    painter.rect_filled(badge, pill_radius(22.0), rgba(6, 10, 18, 222));
+    painter.rect_stroke(
+        badge,
+        pill_radius(22.0),
+        Stroke::new(1.0, theme::with_opacity(color, 0.6)),
+        StrokeKind::Inside,
+    );
+    painter.circle_filled(
+        egui::pos2(badge.left() + 11.0, badge.center().y),
+        3.4,
+        color,
+    );
+    painter.text(
+        egui::pos2(badge.left() + 19.0, badge.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        Color32::WHITE,
     );
 }
 
@@ -1693,6 +2345,14 @@ impl ConsoleScreen {
         }
 
         let installing = self.tick_install(now);
+        if self.state.layer == Layer::Closing {
+            if self.closing_progress(now) >= 1.0 {
+                self.finish_closing(now);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+        let closing = self.state.layer == Layer::Closing;
         let standby_fading = self.standby_started.is_some_and(|started| {
             now.saturating_duration_since(started) < Duration::from_millis(500)
         });
@@ -1701,6 +2361,7 @@ impl ConsoleScreen {
             || self.boot.is_running(now)
             || self.hero_fade.is_running(now)
             || installing
+            || closing
             || standby_fading;
         for started in [self.control_started, self.drawer_started]
             .into_iter()
@@ -1743,7 +2404,19 @@ impl ConsoleScreen {
             });
     }
 
+    /// Jeu dont le héros sert de fond : sélection de la bibliothèque ou jeu en cours de fermeture.
+    fn game_for_media(&self) -> Option<usize> {
+        match self.state.layer {
+            Layer::Library => Some(self.state.library_index.min(GAMES.len() - 1)),
+            Layer::Closing => self.closing_game.map(|index| index.min(GAMES.len() - 1)),
+            _ => None,
+        }
+    }
+
     fn current_art(&self) -> crate::model::ArtStyle {
+        if let Some(index) = self.game_for_media() {
+            return GAMES[index].art;
+        }
         match self.state.tab {
             Tab::Media => MEDIA[self.state.media_index.min(MEDIA.len() - 1)].art,
             Tab::Settings => SETTINGS_ART,
@@ -1752,6 +2425,9 @@ impl ConsoleScreen {
     }
 
     fn current_media(&self) -> MediaImages {
+        if let Some(index) = self.game_for_media() {
+            return GAMES[index].media;
+        }
         match self.state.tab {
             Tab::Media => MEDIA[self.state.media_index.min(MEDIA.len() - 1)].media,
             Tab::Settings => MediaImages::new(None, Some(SETTINGS_HERO), None),
@@ -1777,7 +2453,12 @@ impl ConsoleScreen {
             self.paint_launch(ui, &painter, full, now, t);
             return;
         }
-        let dim = matches!(self.state.tab, Tab::Library | Tab::Settings);
+        if self.state.layer == Layer::Closing {
+            let painter = ui.painter().clone();
+            self.paint_closing(ui, &painter, full, now, t);
+            return;
+        }
+        let dim = matches!(self.state.tab, Tab::Settings) || self.state.layer == Layer::Library;
         let style = self.current_art();
         let phase = if self.state.ambient {
             (t * 0.35).sin() * 1.4
@@ -1787,6 +2468,15 @@ impl ConsoleScreen {
         let painter = ui.painter().clone();
         self.paint_background(ui.ctx(), &painter, full, now, style, phase, dim);
         media::paint_top_scrim(&painter, full);
+        if self.state.layer == Layer::Library {
+            // Application plein écran : le voile sombre détache la grille du héros.
+            painter.rect_filled(full, CornerRadius::ZERO, rgba(4, 6, 11, 148));
+            paint_vignette(&painter, full);
+            self.paint_library(ui, &painter, full, now, t);
+            self.paint_veil(&painter, full, now);
+            self.paint_toast(&painter, full, now);
+            return;
+        }
         paint_vignette(&painter, full);
 
         let receded = matches!(self.state.layer, Layer::Drawer | Layer::Control);
@@ -1881,7 +2571,6 @@ impl ConsoleScreen {
         match self.state.tab {
             Tab::Games => self.paint_carousel(ui, &painter, full, now, t, true),
             Tab::Media => self.paint_carousel(ui, &painter, full, now, t, false),
-            Tab::Library => self.paint_library(ui, &painter, full, now, t),
             Tab::Settings => self.paint_settings(ui, &painter, full, now, t),
         }
     }
@@ -2323,25 +3012,50 @@ struct CarouselEntry {
     hours: &'static str,
     icon: Option<&'static str>,
     logo: Option<&'static str>,
+    /// Tuile-application « Bibliothèque de jeux » (dernière entrée de l'accueil Jeux).
+    app: bool,
 }
 
 impl ConsoleScreen {
     fn select_carousel(&mut self, games: bool, target: usize, virtual_target: isize, now: Instant) {
-        let current = if games {
-            self.state.game_index
-        } else {
-            self.state.media_index
-        };
+        if games {
+            let previous_position = self.carousel_position;
+            if target == GAMES.len() {
+                if self.carousel_position == virtual_target {
+                    self.open_library(now);
+                    return;
+                }
+                self.carousel_position = virtual_target;
+                self.state.library_app_focus = true;
+                self.scroll
+                    .to(carousel_scroll_target(self.carousel_position), now);
+                self.start_veil(now, (virtual_target - previous_position) as f32);
+                self.audio.play(Sfx::FocusMove);
+                return;
+            }
+            let current = self.state.game_index;
+            if target == current && !self.state.library_app_focus {
+                self.launch_current(now);
+                return;
+            }
+            let previous_hero = self.current_media().hero;
+            self.state.library_app_focus = false;
+            self.state.game_index = target;
+            self.carousel_position = virtual_target;
+            self.begin_hero_transition(previous_hero, now);
+            self.scroll
+                .to(carousel_scroll_target(self.carousel_position), now);
+            self.start_veil(now, (virtual_target - previous_position) as f32);
+            self.audio.play(Sfx::FocusMove);
+            return;
+        }
+        let current = self.state.media_index;
         if target == current {
             self.launch_current(now);
             return;
         }
         let previous_hero = self.current_media().hero;
-        if games {
-            self.state.game_index = target;
-        } else {
-            self.state.media_index = target;
-        }
+        self.state.media_index = target;
         let previous_position = self.carousel_position;
         self.carousel_position = virtual_target;
         self.begin_hero_transition(previous_hero, now);
@@ -2366,7 +3080,7 @@ impl ConsoleScreen {
         let eb = edge_bottom(h);
 
         let entries: Vec<CarouselEntry> = if games {
-            GAMES
+            let mut list: Vec<CarouselEntry> = GAMES
                 .iter()
                 .enumerate()
                 .map(|(index, g)| CarouselEntry {
@@ -2379,8 +3093,29 @@ impl ConsoleScreen {
                     hours: g.hours,
                     icon: g.media.icon,
                     logo: g.media.logo,
+                    app: false,
                 })
-                .collect()
+                .collect();
+            // L'application « Bibliothèque de jeux » clôt la rangée de l'accueil.
+            list.push(CarouselEntry {
+                art: crate::model::ArtStyle {
+                    c1: "#0c1b33",
+                    c2: "#1b3f73",
+                    c3: "#081120",
+                    accent: "#38bdf8",
+                    seed: 4.2,
+                },
+                mono: "LIB",
+                tag: "Application",
+                installed: None,
+                title: "Bibliothèque de jeux",
+                runner: "Application",
+                hours: "",
+                icon: None,
+                logo: None,
+                app: true,
+            });
+            list
         } else {
             MEDIA
                 .iter()
@@ -2394,6 +3129,7 @@ impl ConsoleScreen {
                     hours: "",
                     icon: m.media.icon,
                     logo: m.media.logo,
+                    app: false,
                 })
                 .collect()
         };
@@ -2401,12 +3137,23 @@ impl ConsoleScreen {
             return;
         }
 
+        let active = if games {
+            self.carousel_position.rem_euclid(entries.len() as isize) as usize
+        } else {
+            self.state.media_index.min(MEDIA.len() - 1)
+        };
+        let active_is_app = games && active == GAMES.len();
+
         let hints: &[(PsGlyph, &str)] = if games {
-            &[
-                (PsGlyph::Cross, "Jouer"),
-                (PsGlyph::Square, "Lutris"),
-                (PsGlyph::Triangle, "Contrôle"),
-            ]
+            if active_is_app {
+                &[(PsGlyph::Cross, "Ouvrir"), (PsGlyph::Triangle, "Contrôle")]
+            } else {
+                &[
+                    (PsGlyph::Cross, "Jouer"),
+                    (PsGlyph::Square, "Options"),
+                    (PsGlyph::Triangle, "Contrôle"),
+                ]
+            }
         } else {
             &[(PsGlyph::Cross, "Ouvrir"), (PsGlyph::Triangle, "Contrôle")]
         };
@@ -2427,11 +3174,6 @@ impl ConsoleScreen {
         let active_px = small * 2.0;
         let gap = 14.0;
         let hero_indent = small + gap;
-        let active = if games {
-            self.state.game_index.min(GAMES.len() - 1)
-        } else {
-            self.state.media_index.min(MEDIA.len() - 1)
-        };
         let offset = self.scroll.value(now);
         let step = small + gap;
         let first_virtual = (offset.floor() as isize).saturating_sub(3);
@@ -2480,7 +3222,37 @@ impl ConsoleScreen {
 
         let meta_y = hero_top + title_h + 4.0 + meta_h * 0.5;
         let mut mx = hero_x;
-        if games {
+        if entry.app {
+            let installed_count = (0..GAMES.len())
+                .filter(|index| self.game_installed(*index))
+                .count();
+            push_status(
+                painter,
+                &mut mx,
+                meta_y,
+                "Application",
+                theme::ps_cyan(),
+                meta_size,
+            );
+            push_sep(painter, &mut mx, meta_y, meta_size);
+            push_meta(
+                painter,
+                &mut mx,
+                meta_y,
+                &format!("{} jeux", GAMES.len()),
+                theme::text_secondary(),
+                meta_size,
+            );
+            push_sep(painter, &mut mx, meta_y, meta_size);
+            push_meta(
+                painter,
+                &mut mx,
+                meta_y,
+                &format!("{installed_count} installés"),
+                theme::text_secondary(),
+                meta_size,
+            );
+        } else if games {
             let installed = entry.installed.unwrap_or(false);
             push_status(
                 painter,
@@ -2539,7 +3311,9 @@ impl ConsoleScreen {
 
         let actions_top = hero_top + title_h + 4.0 + meta_h + 10.0;
         let actions_cy = actions_top + actions_h * 0.5;
-        let primary_label = if games {
+        let primary_label = if entry.app {
+            "Ouvrir"
+        } else if games {
             if entry.installed.unwrap_or(false) {
                 "Jouer"
             } else {
@@ -2564,14 +3338,14 @@ impl ConsoleScreen {
         );
         let clicked_primary = primary_resp.clicked();
         let mut clicked_details = false;
-        if games {
-            let details = ghost_pill_size(painter, "Détails Lutris", 12.8);
+        if games && !entry.app {
+            let details = ghost_pill_size(painter, "Options Lutris", 12.8);
             let rect = Rect::from_min_size(
                 egui::pos2(primary_rect.right() + 10.0, actions_cy - details.y * 0.5),
                 details,
             );
             let response = ui.interact(rect, ui.id().with("zos-details"), Sense::click());
-            paint_ghost_pill(painter, rect, "Détails Lutris", 12.8, response.hovered());
+            paint_ghost_pill(painter, rect, "Options Lutris", 12.8, response.hovered());
             clicked_details = response.clicked();
         }
 
@@ -2658,6 +3432,8 @@ impl ConsoleScreen {
                 );
                 if let Some(icon) = &icon {
                     media::paint_icon_rounded(&vp, rect, 26.0, icon);
+                } else if item.app {
+                    paint_library_app_tile(&vp, rect, 26.0);
                 } else {
                     art::paint_cover_rounded(
                         &vp,
@@ -2705,6 +3481,8 @@ impl ConsoleScreen {
                 );
                 if let Some(icon) = &icon {
                     media::paint_icon_rounded(&vp, rect, 18.0, icon);
+                } else if item.app {
+                    paint_library_app_tile(&vp, rect, 18.0);
                 } else {
                     art::paint_cover_rounded(
                         &vp,
@@ -2787,43 +3565,91 @@ impl ConsoleScreen {
         }
     }
 
+    /// Application plein écran « Bibliothèque de jeux », façon PS5 : filtres, tri, grille à
+    /// 5 colonnes et tuile sélectionnée agrandie (badge plateforme + titre).
     fn paint_library(
         &mut self,
         ui: &mut egui::Ui,
         painter: &Painter,
         full: Rect,
         now: Instant,
-        _t: f32,
+        t: f32,
     ) {
         let w = full.width();
         let h = full.height();
         let ex = edge_x(w);
-        let top = 74.0 + 12.0;
-        let pill_font = 13.44;
-        let pill_h = text_size(painter, "Ag", pill_font).y + 12.0;
-        let mut x = ex;
+        let header_y = 34.0;
+        let title_font = theme::font_semibold(30.4);
+        let title_h = text_size_font(painter, "Ag", title_font.clone()).y;
+        painter.text(
+            egui::pos2(ex, header_y),
+            Align2::LEFT_TOP,
+            "Bibliothèque de jeux",
+            title_font,
+            Color32::WHITE,
+        );
+        painter.text(
+            egui::pos2(w - ex, header_y + title_h * 0.5),
+            Align2::RIGHT_CENTER,
+            &self.state.clock,
+            theme::font_semibold(16.64),
+            theme::text_primary(),
+        );
+
+        // Pastilles de filtre avec compteurs (la collection complète, puis les sous-ensembles).
+        let pill_font = 13.12;
+        let pill_h = 34.0;
+        let pills_cy = header_y + title_h + 28.0;
         let mut clicked_filter: Option<LibraryFilter> = None;
+        let mut x = ex;
         for filter in LibraryFilter::ALL {
-            let label = if filter == LibraryFilter::All {
-                format!("Tous ({})", GAMES.len())
-            } else {
-                filter.label().to_owned()
-            };
+            let count = GAMES
+                .iter()
+                .enumerate()
+                .filter(|(index, game)| match filter {
+                    LibraryFilter::All => true,
+                    LibraryFilter::Installed => self.game_installed(*index),
+                    LibraryFilter::Wine => !game.is_native(),
+                    LibraryFilter::Native => game.is_native(),
+                })
+                .count();
+            let label = format!("{} ({})", filter.label(), count);
             let sz = text_size_font(painter, &label, theme::font_semibold(pill_font));
-            let rect = Rect::from_min_size(egui::pos2(x, top), Vec2::new(sz.x + 32.0, pill_h));
+            let rect = Rect::from_min_size(
+                egui::pos2(x, pills_cy - pill_h * 0.5),
+                Vec2::new(sz.x + 30.0, pill_h),
+            );
             let active = filter == self.state.library_filter;
+            let focused = active && self.state.library_filter_focus;
             let response = ui.interact(
                 rect,
-                ui.id().with(("zos-filter", label.as_str())),
+                ui.id().with(("zos-lib-filter", filter.label())),
                 Sense::click(),
             );
             let radius = pill_radius(pill_h);
-            if active || response.hovered() {
-                painter.rect_filled(rect, radius, Color32::WHITE);
+            if focused {
+                // Anneau blanc net autour de la pastille active : le focus des filtres doit
+                // rester lisible même quand la pastille est déjà blanche.
+                paint_soft_shadow(
+                    painter,
+                    rect.expand(3.0),
+                    radius,
+                    rgba(255, 255, 255, 110),
+                    18.0,
+                );
+                painter.rect_stroke(
+                    rect.expand(3.0),
+                    radius,
+                    Stroke::new(2.0, rgba(255, 255, 255, 235)),
+                    StrokeKind::Outside,
+                );
+            }
+            if active {
+                painter.rect_filled(rect, radius, rgba(246, 248, 252, 242));
                 painter.rect_stroke(
                     rect,
                     radius,
-                    Stroke::new(1.0, Color32::WHITE),
+                    Stroke::new(1.2, Color32::WHITE),
                     StrokeKind::Inside,
                 );
                 painter.text(
@@ -2834,11 +3660,19 @@ impl ConsoleScreen {
                     theme::dark_text(),
                 );
             } else {
-                painter.rect_filled(rect, radius, rgba(255, 255, 255, 20));
+                painter.rect_filled(
+                    rect,
+                    radius,
+                    if response.hovered() {
+                        rgba(255, 255, 255, 36)
+                    } else {
+                        rgba(255, 255, 255, 19)
+                    },
+                );
                 painter.rect_stroke(
                     rect,
                     radius,
-                    Stroke::new(1.0, rgba(255, 255, 255, 38)),
+                    Stroke::new(1.0, rgba(255, 255, 255, 50)),
                     StrokeKind::Inside,
                 );
                 painter.text(
@@ -2854,56 +3688,228 @@ impl ConsoleScreen {
             }
             x = rect.right() + 10.0;
         }
-        painter.text(
-            egui::pos2(w - ex, top + pill_h * 0.5),
-            Align2::RIGHT_CENTER,
-            "Base SQLite Lutris pga.db (Lecture seule)",
-            FontId::proportional(13.12),
-            theme::text_secondary(),
-        );
 
-        let visible: Vec<(usize, &crate::model::GameEntry)> = GAMES
-            .iter()
-            .enumerate()
-            .filter(|(index, game)| match self.state.library_filter {
-                LibraryFilter::All => true,
-                LibraryFilter::Installed => self.game_installed(*index),
-                LibraryFilter::Wine => !game.is_native(),
-                LibraryFilter::Native => game.is_native(),
-            })
-            .collect();
-        let grid_left = ex + 2.0;
-        let grid_avail = (w - 2.0 * ex - 8.0).max(1.0);
-        let gap = 18.0;
-        let cols = (((grid_avail + gap) / (176.0 + gap)).floor() as usize).max(1);
-        let card = (grid_avail - gap * (cols as f32 - 1.0)) / cols as f32;
-        // `#view-library { padding-top: 12px }` + toolbar `margin-bottom: 18px` + grille `padding-top: 4px`.
-        let grid_top = top + pill_h + 22.0;
-        let mut clicked_card: Option<usize> = None;
-        for (slot, (original, game)) in visible.iter().enumerate() {
-            let col = slot % cols;
-            let row = slot / cols;
-            let x = grid_left + col as f32 * (card + gap);
-            let y = grid_top + row as f32 * (card + gap);
-            let rect = Rect::from_min_size(egui::pos2(x, y), Vec2::splat(card));
-            if rect.bottom() > h - 12.0 {
-                break;
+        // Tri : pilule cliquable à droite (ou touche T).
+        let sort_label = format!("Trier par : {}", self.state.library_sort.label());
+        let sort_font = theme::font_semibold(13.12);
+        let sort_text_w = text_size_font(painter, &sort_label, sort_font.clone()).x;
+        let sort_w = 14.0 + 18.0 + 8.0 + sort_text_w + 30.0;
+        let sort_rect = Rect::from_min_size(
+            egui::pos2(w - ex - sort_w, pills_cy - pill_h * 0.5),
+            Vec2::new(sort_w, pill_h),
+        );
+        let sort_resp = ui.interact(sort_rect, ui.id().with("zos-lib-sort"), Sense::click());
+        painter.rect_filled(
+            sort_rect,
+            pill_radius(pill_h),
+            if sort_resp.hovered() {
+                rgba(255, 255, 255, 42)
+            } else {
+                rgba(255, 255, 255, 18)
+            },
+        );
+        painter.rect_stroke(
+            sort_rect,
+            pill_radius(pill_h),
+            Stroke::new(1.0, rgba(255, 255, 255, 54)),
+            StrokeKind::Inside,
+        );
+        icons::paint_option_icon(
+            painter,
+            egui::pos2(sort_rect.left() + 14.0 + 9.0, sort_rect.center().y),
+            18.0,
+            OptionGlyph::Sort,
+            Color32::WHITE,
+        );
+        painter.text(
+            egui::pos2(sort_rect.left() + 14.0 + 18.0 + 8.0, sort_rect.center().y),
+            Align2::LEFT_CENTER,
+            &sort_label,
+            sort_font,
+            theme::text_primary(),
+        );
+        let chev = egui::pos2(sort_rect.right() - 17.0, sort_rect.center().y);
+        painter.add(egui::Shape::line(
+            vec![
+                chev + Vec2::new(-4.0, -2.0),
+                chev + Vec2::new(0.0, 2.2),
+                chev + Vec2::new(4.0, -2.0),
+            ],
+            Stroke::new(1.6, theme::text_secondary()),
+        ));
+        if sort_resp.clicked() {
+            self.state.library_sort = self.state.library_sort.next();
+            self.state.library_scroll = 0;
+            self.clamp_library_selection();
+            self.state.status = format!("Tri : {}", self.state.library_sort.label());
+            self.audio.play(Sfx::SliderDown);
+        }
+        if let Some(filter) = clicked_filter {
+            if self.state.library_filter != filter {
+                self.state.library_filter = filter;
+                self.state.library_scroll = 0;
+                self.clamp_library_selection();
+                self.state.status = format!("Filtre : {}", filter.label());
+                self.audio.play(Sfx::SliderDown);
             }
-            let response = ui.interact(rect, ui.id().with(("zos-card", *original)), Sense::click());
+            self.state.library_filter_focus = true;
+        }
+
+        // Grille 5 colonnes.
+        let visible = self.library_items();
+        let grid_top = pills_cy + pill_h * 0.5 + 24.0;
+        let footer_h = 58.0;
+        let grid_bottom = h - footer_h;
+        let gap_x = 18.0;
+        let avail = (w - 2.0 * ex).max(1.0);
+        let card = ((avail - gap_x * (LIBRARY_COLS as f32 - 1.0)) / LIBRARY_COLS as f32)
+            .clamp(60.0, 206.0);
+        let grid_w = card * LIBRARY_COLS as f32 + gap_x * (LIBRARY_COLS as f32 - 1.0);
+        let grid_left = ex + ((avail - grid_w) * 0.5).max(0.0);
+        let row_gap = 36.0;
+        let row_pitch = card + row_gap;
+        let visible_rows = (((grid_bottom - grid_top) / row_pitch).floor() as usize).max(1);
+        let total_rows = visible.len().div_ceil(LIBRARY_COLS);
+        let selected_pos = visible
+            .iter()
+            .position(|index| *index == self.state.library_index)
+            .unwrap_or(0);
+        let selected_index = visible
+            .get(selected_pos)
+            .copied()
+            .unwrap_or(self.state.library_index);
+        let selected_row = selected_pos / LIBRARY_COLS;
+        let max_scroll = total_rows.saturating_sub(visible_rows);
+        if selected_row < self.state.library_scroll {
+            self.state.library_scroll = selected_row;
+        } else if selected_row >= self.state.library_scroll + visible_rows {
+            self.state.library_scroll = selected_row + 1 - visible_rows;
+        }
+        self.state.library_scroll = self.state.library_scroll.min(max_scroll);
+        let scroll = self.state.library_scroll;
+        let options_open = self.options.is_some();
+
+        let mut select_clicked: Option<usize> = None;
+        let mut launch_clicked: Option<usize> = None;
+        let mut deferred_selected: Option<(usize, Rect)> = None;
+
+        for row in scroll..(scroll + visible_rows).min(total_rows) {
+            for col in 0..LIBRARY_COLS {
+                let pos = row * LIBRARY_COLS + col;
+                let Some(&original) = visible.get(pos) else {
+                    continue;
+                };
+                let cell = Rect::from_min_size(
+                    egui::pos2(
+                        grid_left + col as f32 * (card + gap_x),
+                        grid_top + (row - scroll) as f32 * row_pitch,
+                    ),
+                    Vec2::splat(card),
+                );
+                if original == selected_index {
+                    deferred_selected = Some((original, cell));
+                    continue;
+                }
+                let response = if options_open {
+                    None
+                } else {
+                    Some(ui.interact(
+                        cell,
+                        ui.id().with(("zos-lib-card", original)),
+                        Sense::click(),
+                    ))
+                };
+                let hovered = response.as_ref().is_some_and(|r| r.hovered());
+                paint_soft_shadow(
+                    painter,
+                    cell.translate(Vec2::new(0.0, 7.0)).shrink(6.0),
+                    CornerRadius::same(14),
+                    rgba(0, 0, 0, if hovered { 140 } else { 90 }),
+                    16.0,
+                );
+                let game = &GAMES[original];
+                let icon = game
+                    .media
+                    .icon
+                    .and_then(|path| self.media.icon(ui.ctx(), path));
+                if let Some(icon) = &icon {
+                    media::paint_icon_rounded(painter, cell, 14.0, icon);
+                    media::paint_card_footer_shade(painter, cell, 14.0);
+                } else {
+                    art::paint_cover_rounded(
+                        painter,
+                        cell,
+                        game.art,
+                        game.mono,
+                        Some(game.tag),
+                        14.0,
+                        false,
+                    );
+                    art::rounded_gradient(painter, cell, 14.0, 8, |pos| {
+                        let f = ((pos.y - cell.top()) / cell.height().max(1.0)).clamp(0.0, 1.0);
+                        rgba(4, 6, 11, (18.0 + 52.0 * f) as u8)
+                    });
+                }
+                if self.state.running_game == Some(original) {
+                    paint_game_state_badge(painter, cell, "En cours", theme::success());
+                }
+                painter.rect_stroke(
+                    cell,
+                    CornerRadius::same(14),
+                    Stroke::new(
+                        if hovered { 1.8 } else { 1.0 },
+                        if hovered {
+                            rgba(255, 255, 255, 170)
+                        } else {
+                            rgba(255, 255, 255, 34)
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                if response.as_ref().is_some_and(|r| r.clicked()) {
+                    select_clicked = Some(original);
+                }
+            }
+        }
+
+        // Tuile sélectionnée : agrandie, liseré blanc, badge plateforme et titre dessous.
+        if let Some((original, cell)) = deferred_selected {
+            let focus_grid = !self.state.library_filter_focus;
+            let scale = if focus_grid { 1.10 } else { 1.05 };
+            let rect = Rect::from_center_size(cell.center(), cell.size() * scale);
+            let game = &GAMES[original];
+            let accent = theme::color(game.art.accent);
+            let pulse = if self.state.ambient && focus_grid {
+                (t * TAU / 3.4).sin() * 0.5 + 0.5
+            } else {
+                0.0
+            };
             paint_soft_shadow(
                 painter,
-                rect.translate(Vec2::new(0.0, 8.0)).shrink(6.0),
+                rect.expand(3.0),
+                CornerRadius::same(20),
+                rgba(
+                    accent.r(),
+                    accent.g(),
+                    accent.b(),
+                    (52.0 + 30.0 * pulse) as u8,
+                ),
+                28.0,
+            );
+            paint_soft_shadow(
+                painter,
+                rect.translate(Vec2::new(0.0, 12.0)),
                 CornerRadius::same(18),
-                rgba(0, 0, 0, if response.hovered() { 140 } else { 90 }),
-                18.0,
+                rgba(0, 0, 0, 170),
+                24.0,
             );
             let icon = game
                 .media
                 .icon
                 .and_then(|path| self.media.icon(ui.ctx(), path));
             if let Some(icon) = &icon {
-                media::paint_icon_rounded(painter, rect, 18.0, icon);
-                media::paint_card_footer_shade(painter, rect, 18.0);
+                media::paint_icon_rounded(painter, rect, 16.0, icon);
+                media::paint_card_footer_shade(painter, rect, 16.0);
             } else {
                 art::paint_cover_rounded(
                     painter,
@@ -2911,81 +3917,298 @@ impl ConsoleScreen {
                     game.art,
                     game.mono,
                     Some(game.tag),
-                    18.0,
-                    true,
+                    16.0,
+                    false,
                 );
             }
-            let border = if response.hovered() {
-                rgba(255, 255, 255, 235)
-            } else {
-                rgba(255, 255, 255, 36)
-            };
             painter.rect_stroke(
                 rect,
-                CornerRadius::same(18),
-                Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, border),
+                CornerRadius::same(16),
+                Stroke::new(
+                    3.0,
+                    if focus_grid {
+                        Color32::WHITE
+                    } else {
+                        rgba(255, 255, 255, 185)
+                    },
+                ),
                 StrokeKind::Inside,
             );
-            let sub_size = 11.52;
-            let name_size = 14.08;
-            let sub_color = rgba(246, 248, 252, 173);
-            let installed = self.game_installed(*original);
-            let sub = format!(
-                "{} • {}",
-                game.runner,
-                if installed {
-                    "Installé"
-                } else {
-                    "Non installé"
-                }
-            );
-            // `.lib-card-sub` n'a pas de troncature : le texte passe à la ligne si nécessaire.
-            let sub_galley =
-                painter.layout(sub, FontId::proportional(sub_size), sub_color, card - 24.0);
-            let sub_h = sub_galley.size().y;
-            let name_font = theme::font_semibold(name_size);
-            let name_h = text_size_font(painter, "Ag", name_font.clone()).y;
-            let clip = painter.with_clip_rect(rect.shrink(2.0));
-            clip.galley(
-                egui::pos2(rect.left() + 12.0, rect.bottom() - 10.0 - sub_h),
-                sub_galley,
-                sub_color,
-            );
-            let name_text =
-                truncate_to_width_font(painter, game.title, name_font.clone(), card - 24.0);
-            clip.text(
-                egui::pos2(
-                    rect.left() + 12.0,
-                    rect.bottom() - 10.0 - sub_h - 2.0 - name_h,
-                ),
-                Align2::LEFT_TOP,
-                name_text,
+            // Cartouche plateforme, comme le badge PS4 de la bibliothèque PS5.
+            let platform = if game.is_native() { "LINUX" } else { "PC" };
+            paint_platform_badge(painter, rect, platform);
+            if self.state.running_game == Some(original) {
+                paint_game_state_badge(painter, rect, "En cours", theme::success());
+            }
+            // Titre sous la tuile agrandie.
+            let name_font = theme::font_semibold(13.44);
+            let name = truncate_to_width_font(painter, game.title, name_font.clone(), card + 28.0);
+            let name_y = rect.bottom() + 6.0;
+            for (dy, alpha) in [(2.0, 60u8), (1.0, 120)] {
+                painter.text(
+                    egui::pos2(rect.center().x, name_y + dy),
+                    Align2::CENTER_TOP,
+                    &name,
+                    name_font.clone(),
+                    rgba(0, 0, 0, alpha),
+                );
+            }
+            painter.text(
+                egui::pos2(rect.center().x, name_y),
+                Align2::CENTER_TOP,
+                &name,
                 name_font,
                 Color32::WHITE,
             );
-            if response.clicked() {
-                clicked_card = Some(*original);
+            if !options_open && focus_grid {
+                let response = ui.interact(rect, ui.id().with("zos-lib-selected"), Sense::click());
+                if response.clicked() {
+                    launch_clicked = Some(original);
+                }
             }
         }
 
-        if let Some(filter) = clicked_filter {
-            if self.state.library_filter != filter {
-                self.state.library_filter = filter;
-                self.state.status = format!("Filtre : {}", filter.label());
-                self.audio.play(Sfx::FocusMove);
+        if let Some(original) = select_clicked {
+            self.select_library(original, now);
+        } else if let Some(original) = launch_clicked {
+            self.launch_library_game(original, now);
+        }
+
+        // Pied : état du jeu sélectionné à gauche, repères manette à droite.
+        let footer_cy = h - 30.0;
+        let selected_game = &GAMES[selected_index.min(GAMES.len() - 1)];
+        let installed_label = if self.game_installed(selected_index) {
+            "Installé"
+        } else {
+            "Non installé"
+        };
+        let meta = format!(
+            "{} · {} · {} de jeu",
+            installed_label, selected_game.runner, selected_game.hours
+        );
+        painter.text(
+            egui::pos2(ex, footer_cy),
+            Align2::LEFT_CENTER,
+            meta,
+            FontId::proportional(12.8),
+            theme::text_secondary(),
+        );
+        let hints: &[(PsGlyph, &str)] = if options_open {
+            &[(PsGlyph::Cross, "Valider"), (PsGlyph::Circle, "Fermer")]
+        } else if self.state.library_filter_focus {
+            &[(PsGlyph::Cross, "Grille"), (PsGlyph::Circle, "Retour")]
+        } else {
+            &[
+                (PsGlyph::Cross, "Lancer"),
+                (PsGlyph::Square, "Options"),
+                (PsGlyph::Circle, "Retour"),
+            ]
+        };
+        draw_hints(painter, w - ex, footer_cy, hints, self.state.ambient, t);
+
+        // Menu d'options du jeu (pop-up PS5 translucide).
+        if let Some(menu) = self.options {
+            let game = menu.game.min(GAMES.len() - 1);
+            let running = self.state.running_game == Some(game);
+            let entries = game_option_entries(running);
+            painter.rect_filled(full, CornerRadius::ZERO, rgba(2, 4, 9, 142));
+            let row_h = 48.0;
+            let row_gap = 2.0;
+            let pad = 12.0;
+            let panel_w = 448.0_f32.min(w - 32.0);
+            let rows_h = entries.len() as f32 * (row_h + row_gap) - row_gap;
+            let panel_rect =
+                Rect::from_center_size(full.center(), Vec2::new(panel_w, pad * 2.0 + rows_h));
+            paint_ps5_panel(painter, panel_rect, CornerRadius::same(20), 1.0);
+            let mut clicked_option: Option<usize> = None;
+            let mut hovered_option: Option<usize> = None;
+            let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+            for (index, (_, label, glyph)) in entries.iter().enumerate() {
+                let rect = Rect::from_min_size(
+                    egui::pos2(
+                        panel_rect.left() + 8.0,
+                        panel_rect.top() + pad + index as f32 * (row_h + row_gap),
+                    ),
+                    Vec2::new(panel_w - 16.0, row_h),
+                );
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("zos-lib-option", index)),
+                    Sense::click(),
+                );
+                if pointer_moved && response.hovered() {
+                    hovered_option = Some(index);
+                }
+                if response.clicked() {
+                    clicked_option = Some(index);
+                }
+                paint_ps5_menu_row(
+                    painter,
+                    rect,
+                    Some(*glyph),
+                    label,
+                    index == menu.focus,
+                    false,
+                    14.72,
+                );
+            }
+            let clicked_outside = ui.input(|i| {
+                i.pointer.any_click()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|pos| !panel_rect.contains(pos))
+            });
+            if let Some(index) = hovered_option {
+                if let Some(open) = self.options.as_mut() {
+                    if open.focus != index {
+                        open.focus = index;
+                        self.audio.play(Sfx::FocusMove);
+                    }
+                }
+            }
+            if let Some(index) = clicked_option {
+                if let Some(open) = self.options.as_mut() {
+                    open.focus = index;
+                }
+                let focus = self
+                    .options
+                    .map(|open| open.focus)
+                    .unwrap_or(menu.focus)
+                    .min(entries.len() - 1);
+                let (option, _, _) = entries[focus];
+                self.run_option_action(option, game, now);
+            } else if clicked_outside {
+                self.options = None;
+                self.audio.play(Sfx::CloseOptionMenu);
             }
         }
-        if let Some(original) = clicked_card {
-            let previous_hero = self.current_media().hero;
-            self.state.game_index = original;
-            self.carousel_position = original as isize;
-            self.begin_hero_transition(previous_hero, now);
-            self.scroll = Tween::new(carousel_scroll_target(self.carousel_position), 0.42);
-            self.popover = None;
-            self.state.tab = Tab::Games;
-            self.state.status = format!("Jeux : {}", GAMES[original].title);
-            self.start_veil(now, 1.0);
-            self.audio.play(Sfx::ChangePanel);
+    }
+
+    /// Écran « Fermeture du jeu ou de l'application… » façon PS5 : fond assombri, vignette du
+    /// jeu, titre, libellé et barre de progression.
+    fn paint_closing(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &Painter,
+        full: Rect,
+        now: Instant,
+        t: f32,
+    ) {
+        let w = full.width();
+        let h = full.height();
+        let style = self.current_art();
+        let phase = if self.state.ambient {
+            (t * 0.35).sin() * 1.4
+        } else {
+            0.0
+        };
+        self.paint_background(ui.ctx(), painter, full, now, style, phase, true);
+        painter.rect_filled(full, CornerRadius::ZERO, rgba(2, 4, 8, 208));
+        paint_vignette(painter, full);
+
+        let index = self
+            .closing_game
+            .or(self.state.running_game)
+            .unwrap_or(0)
+            .min(GAMES.len() - 1);
+        let game = &GAMES[index];
+        let progress = self.closing_progress(now);
+
+        let thumb = 104.0;
+        let title_font = theme::font_semibold(21.6);
+        let title_h = text_size_font(painter, "Ag", title_font.clone()).y;
+        let sub_font = 14.08;
+        let sub_h = text_size(painter, "Ag", sub_font).y;
+        let bar_w = 300.0_f32.min(w - 120.0);
+        let bar_h = 4.0;
+        let total_h = thumb + 20.0 + title_h + 6.0 + sub_h + 26.0 + bar_h;
+        let top = ((h - total_h) * 0.5).max(24.0);
+        let cx = w * 0.5;
+
+        // Vignette du jeu / de l'application.
+        let thumb_rect =
+            Rect::from_center_size(egui::pos2(cx, top + thumb * 0.5), Vec2::splat(thumb));
+        let accent = theme::color(game.art.accent);
+        let pulse = if self.state.ambient {
+            (t * TAU / 3.6).sin() * 0.5 + 0.5
+        } else {
+            0.0
+        };
+        paint_soft_shadow(
+            painter,
+            thumb_rect.expand(3.0),
+            CornerRadius::same(26),
+            rgba(
+                accent.r(),
+                accent.g(),
+                accent.b(),
+                (44.0 + 24.0 * pulse) as u8,
+            ),
+            26.0,
+        );
+        paint_soft_shadow(
+            painter,
+            thumb_rect.translate(Vec2::new(0.0, 12.0)),
+            CornerRadius::same(24),
+            rgba(0, 0, 0, 170),
+            24.0,
+        );
+        let icon = game
+            .media
+            .icon
+            .and_then(|path| self.media.icon(ui.ctx(), path));
+        if let Some(icon) = &icon {
+            media::paint_icon_rounded(painter, thumb_rect, 22.0, icon);
+        } else {
+            art::paint_cover_rounded(
+                painter,
+                thumb_rect,
+                game.art,
+                game.mono,
+                Some(game.tag),
+                22.0,
+                false,
+            );
+        }
+        painter.rect_stroke(
+            thumb_rect,
+            CornerRadius::same(22),
+            Stroke::new(1.5, rgba(255, 255, 255, 150)),
+            StrokeKind::Inside,
+        );
+
+        let title_y = thumb_rect.bottom() + 20.0;
+        painter.text(
+            egui::pos2(cx, title_y),
+            Align2::CENTER_TOP,
+            game.title,
+            title_font,
+            Color32::WHITE,
+        );
+        let sub_y = title_y + title_h + 6.0;
+        painter.text(
+            egui::pos2(cx, sub_y),
+            Align2::CENTER_TOP,
+            "Fermeture du jeu ou de l'application…",
+            FontId::proportional(sub_font),
+            theme::text_secondary(),
+        );
+        let bar = Rect::from_min_size(
+            egui::pos2(cx - bar_w * 0.5, sub_y + sub_h + 26.0),
+            Vec2::new(bar_w, bar_h),
+        );
+        painter.rect_filled(bar, pill_radius(bar_h), rgba(255, 255, 255, 46));
+        let fill_w = (bar.width() * progress).max(if progress > 0.0 { bar_h } else { 0.0 });
+        if fill_w > 0.0 {
+            let fill = Rect::from_min_size(bar.min, Vec2::new(fill_w, bar_h));
+            painter.rect_filled(fill, pill_radius(bar_h), Color32::WHITE);
+            paint_soft_shadow(
+                painter,
+                fill,
+                pill_radius(bar_h),
+                rgba(255, 255, 255, 70),
+                8.0,
+            );
         }
     }
 
@@ -3104,17 +4327,23 @@ impl ConsoleScreen {
                 let icon_center = egui::pos2(rect.left() + 18.0 + 11.0, rect.center().y);
                 let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(22.0));
                 let icon_scale = if focused { 1.14 } else { 1.0 };
-                icons::paint_section_icon(
+                let row_color = if focused {
+                    theme::dark_text()
+                } else {
+                    Color32::WHITE
+                };
+                icons::paint_section_icon_colored(
                     painter,
                     Rect::from_center_size(icon_center, icon_rect.size() * icon_scale),
                     idx,
+                    row_color,
                 );
                 painter.text(
                     egui::pos2(rect.left() + 18.0 + 22.0 + 16.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     section.label,
                     FontId::proportional(row_font),
-                    Color32::WHITE,
+                    row_color,
                 );
                 let response =
                     ui.interact(rect, ui.id().with(("zos-set-root", idx)), Sense::click());
@@ -3160,7 +4389,9 @@ impl ConsoleScreen {
                     if focused {
                         paint_focus_row(painter, rect);
                     }
-                    let color = if selected {
+                    let color = if focused {
+                        theme::dark_text()
+                    } else if selected {
                         Color32::WHITE
                     } else {
                         theme::text_secondary()
@@ -3243,11 +4474,15 @@ impl ConsoleScreen {
                             Align2::LEFT_CENTER,
                             item.label,
                             FontId::proportional(row_font),
-                            Color32::WHITE,
+                            if focused {
+                                theme::dark_text()
+                            } else {
+                                Color32::WHITE
+                            },
                         );
                         let value = self.entry_value(section_index, group_index, ei);
                         let val_color = if focused {
-                            Color32::WHITE
+                            rgba(10, 12, 16, 190)
                         } else {
                             theme::text_secondary()
                         };
@@ -3294,18 +4529,19 @@ impl ConsoleScreen {
             );
         }
 
-        // Popover contextuel ancré à droite de la ligne focus.
+        // Popover contextuel PS5 ancré à droite de la ligne focus : carte de verre sombre
+        // arrondie, rangées à coche à droite et pastille blanche sur l'option survolée.
         if let Some(pop) = self.popover {
             let count = pop.options.len().max(1);
             let opt_font = 15.04;
             let opt_h = text_size(painter, "Ag", opt_font).y + 24.0;
-            let pad_y = 4.0;
+            let pad = 8.0;
             let mut max_text = 0.0f32;
             for option in pop.options {
                 max_text = max_text.max(text_size(painter, option, opt_font).x);
             }
-            let pop_w = (18.0 + 16.0 + 12.0 + max_text + 18.0).max(230.0);
-            let pop_h = pop.options.len() as f32 * opt_h + pad_y * 2.0 + 2.0;
+            let pop_w = (18.0 + max_text + 24.0 + 34.0).max(240.0);
+            let pop_h = pop.options.len() as f32 * opt_h + pad * 2.0;
             let anchor = self.popover_anchor.unwrap_or_else(|| {
                 Rect::from_min_size(
                     egui::pos2(wrap_right - 340.0, content_top + 80.0),
@@ -3322,32 +4558,17 @@ impl ConsoleScreen {
                 .min((w - pop_w - 16.0).max(16.0));
             let pop_rect =
                 Rect::from_min_size(egui::pos2(pop_left, pop_top), Vec2::new(pop_w, pop_h));
-
-            // Ombre portée (0 22px 52px rgba(0,0,0,.82)).
-            for (spread, dy, alpha) in [(16.0f32, 22.0f32, 56u8), (8.0, 14.0, 68), (2.0, 8.0, 80)] {
-                painter.rect_filled(
-                    pop_rect.translate(Vec2::new(0.0, dy)).expand(spread),
-                    CornerRadius::same(18),
-                    rgba(0, 0, 0, alpha),
-                );
-            }
-            painter.rect_filled(pop_rect, CornerRadius::ZERO, rgba(26, 29, 36, 247));
-            painter.rect_stroke(
-                pop_rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, rgba(255, 255, 255, 61)),
-                StrokeKind::Inside,
-            );
+            paint_ps5_panel(painter, pop_rect, CornerRadius::same(20), 1.0);
 
             let mut hovered_opt: Option<usize> = None;
             let mut clicked_opt: Option<usize> = None;
             for idx in 0..count {
                 let rect = Rect::from_min_size(
                     egui::pos2(
-                        pop_rect.left(),
-                        pop_rect.top() + 1.0 + pad_y + idx as f32 * opt_h,
+                        pop_rect.left() + 6.0,
+                        pop_rect.top() + pad + idx as f32 * opt_h,
                     ),
-                    Vec2::new(pop_w, opt_h),
+                    Vec2::new(pop_w - 12.0, opt_h),
                 );
                 let response =
                     ui.interact(rect, ui.id().with(("zos-pop-opt", idx)), Sense::click());
@@ -3368,32 +4589,19 @@ impl ConsoleScreen {
             for (idx, option) in pop.options.iter().enumerate() {
                 let rect = Rect::from_min_size(
                     egui::pos2(
-                        pop_rect.left(),
-                        pop_rect.top() + 1.0 + pad_y + idx as f32 * opt_h,
+                        pop_rect.left() + 6.0,
+                        pop_rect.top() + pad + idx as f32 * opt_h,
                     ),
-                    Vec2::new(pop_w, (opt_h - 1.0).max(1.0)),
+                    Vec2::new(pop_w - 12.0, (opt_h - 2.0).max(1.0)),
                 );
-                if idx == focus_now {
-                    paint_focus_row(painter, rect);
-                }
-                if idx == current {
-                    icons::paint_check(
-                        painter,
-                        egui::pos2(rect.left() + 18.0 + 8.0, rect.center().y),
-                        Color32::WHITE,
-                    );
-                }
-                let color = if idx == focus_now {
-                    Color32::WHITE
-                } else {
-                    rgba(255, 255, 255, 214)
-                };
-                painter.text(
-                    egui::pos2(rect.left() + 18.0 + 16.0 + 12.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    *option,
-                    FontId::proportional(opt_font),
-                    color,
+                paint_ps5_menu_row(
+                    painter,
+                    rect,
+                    None,
+                    option,
+                    idx == focus_now,
+                    idx == current,
+                    opt_font,
                 );
             }
             if let Some(clicked) = clicked_opt {
@@ -3460,7 +4668,7 @@ impl ConsoleScreen {
     ) {
         let w = full.width();
         let h = full.height();
-        let dw = (w * 0.92).min(440.0);
+        let dw = (w * 0.92).min(452.0);
         let anim = self
             .drawer_started
             .map(|started| {
@@ -3468,25 +4676,16 @@ impl ConsoleScreen {
             })
             .unwrap_or(1.0);
         let slide = ease_out_cubic(anim);
-        let left = w - dw * slide;
-        let panel = Rect::from_min_size(egui::pos2(left, 0.0), Vec2::new(dw, h));
-        art::gradient_quad(
-            painter,
-            Rect::from_min_max(egui::pos2(left - 36.0, 0.0), egui::pos2(left, h)),
-            rgba(0, 0, 0, 0),
-            rgba(0, 0, 0, 110),
-            rgba(0, 0, 0, 0),
-            rgba(0, 0, 0, 110),
-        );
-        paint_strong_glass(painter, panel, CornerRadius::ZERO);
-        painter.rect_filled(
-            Rect::from_min_size(egui::pos2(left, 0.0), Vec2::new(1.0, h)),
-            CornerRadius::ZERO,
-            theme::border_subtle(),
-        );
+        let margin = 22.0;
+        let panel_h = (h - margin * 2.0).max(200.0);
+        let left = (w - dw - margin) + (1.0 - slide) * (dw + margin + 28.0);
+        let panel = Rect::from_min_size(egui::pos2(left, margin), Vec2::new(dw, panel_h));
+        // Voile discret : la coque en retrait s'efface derrière la carte PS5.
+        painter.rect_filled(full, CornerRadius::ZERO, rgba(2, 4, 9, (96.0 * anim) as u8));
+        paint_ps5_panel(painter, panel, CornerRadius::same(24), 1.0);
 
-        let pad_x = 26.0;
-        let pad_y = 28.0;
+        let pad_x = 24.0;
+        let pad_y = 24.0;
         let cx = left + pad_x;
         let cw = (dw - pad_x * 2.0).max(60.0);
         let right = cx + cw;
@@ -3546,36 +4745,45 @@ impl ConsoleScreen {
             theme::text_secondary(),
         );
         let sel_font = 14.08;
-        let sel_h = text_size(painter, "Ag", sel_font).y + 20.0;
+        let sel_h = text_size(painter, "Ag", sel_font).y + 22.0;
         let sel_rect = Rect::from_min_size(egui::pos2(cx, y + label_h + 6.0), Vec2::new(cw, sel_h));
         let runner_index = self.state.drawer.runner_index.min(RUNNERS.len() - 1);
         let focus_runner = self.state.drawer.focus == 0;
-        painter.rect_filled(sel_rect, CornerRadius::same(10), rgba(255, 255, 255, 20));
-        painter.rect_stroke(
-            sel_rect,
-            CornerRadius::same(10),
-            Stroke::new(
-                1.0,
-                if focus_runner {
-                    rgba(255, 255, 255, 184)
-                } else {
-                    theme::border_subtle()
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        if focus_runner {
+            paint_focus_pill(painter, sel_rect);
+        } else {
+            painter.rect_filled(sel_rect, CornerRadius::same(12), rgba(255, 255, 255, 16));
+            painter.rect_stroke(
+                sel_rect,
+                CornerRadius::same(12),
+                Stroke::new(1.0, rgba(255, 255, 255, 34)),
+                StrokeKind::Inside,
+            );
+        }
         let runner_text = match runner_index {
             0 => "wine-ge-8-26 (Recommandé)",
             1 => "proton-experimental",
             _ => "linux-native",
         };
         let runner_text = truncate_to_width(painter, runner_text, sel_font, cw - 48.0);
+        let runner_color = if focus_runner {
+            theme::dark_text()
+        } else {
+            Color32::WHITE
+        };
+        icons::paint_option_icon(
+            painter,
+            egui::pos2(sel_rect.left() + 20.0, sel_rect.center().y),
+            18.0,
+            OptionGlyph::Content,
+            runner_color,
+        );
         painter.text(
-            egui::pos2(sel_rect.left() + 12.0, sel_rect.center().y),
+            egui::pos2(sel_rect.left() + 38.0, sel_rect.center().y),
             Align2::LEFT_CENTER,
             runner_text,
             FontId::proportional(sel_font),
-            Color32::WHITE,
+            runner_color,
         );
         let chev = egui::pos2(sel_rect.right() - 18.0, sel_rect.center().y);
         painter.add(egui::Shape::line(
@@ -3584,7 +4792,14 @@ impl ConsoleScreen {
                 chev + Vec2::new(0.0, 2.4),
                 chev + Vec2::new(4.5, -2.2),
             ],
-            Stroke::new(1.6, theme::text_secondary()),
+            Stroke::new(
+                1.6,
+                if focus_runner {
+                    theme::dark_text()
+                } else {
+                    theme::text_secondary()
+                },
+            ),
         ));
         let sel_resp = ui.interact(sel_rect, ui.id().with("zos-drawer-runner"), Sense::click());
         let new_runner = if sel_resp.clicked() {
@@ -3610,32 +4825,42 @@ impl ConsoleScreen {
                 1 => self.state.drawer.vkd3d,
                 _ => self.state.drawer.gamemode,
             };
-            painter.rect_filled(rect, CornerRadius::same(12), rgba(255, 255, 255, 13));
+            let row_color = if focused {
+                theme::dark_text()
+            } else {
+                Color32::WHITE
+            };
             if focused {
-                painter.rect_stroke(
-                    rect,
-                    CornerRadius::same(12),
-                    Stroke::new(1.5, rgba(255, 255, 255, 184)),
-                    StrokeKind::Inside,
-                );
+                paint_focus_pill(painter, rect);
+            } else {
+                painter.rect_filled(rect, CornerRadius::same(12), rgba(255, 255, 255, 14));
             }
+            icons::paint_option_icon(
+                painter,
+                egui::pos2(rect.left() + 20.0, rect.center().y),
+                18.0,
+                OptionGlyph::Updates,
+                row_color,
+            );
             if let Some(after) = after {
-                paint_label_with_arrow(
+                paint_label_with_arrow_colored(
                     painter,
-                    rect.left() + 12.0,
+                    rect.left() + 38.0,
                     rect.center().y,
                     toggle_font,
                     before,
                     after,
+                    row_color,
                 );
             } else {
-                let text = truncate_to_width(painter, before, toggle_font, cw - 24.0 - 44.0 - 10.0);
+                let text =
+                    truncate_to_width(painter, before, toggle_font, cw - 38.0 - 24.0 - 44.0 - 10.0);
                 painter.text(
-                    egui::pos2(rect.left() + 12.0, rect.center().y),
+                    egui::pos2(rect.left() + 38.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     text,
                     FontId::proportional(toggle_font),
-                    Color32::WHITE,
+                    row_color,
                 );
             }
             let sw = Rect::from_min_size(
@@ -3766,7 +4991,7 @@ impl ConsoleScreen {
         // Pied : action principale blanche ou bouton danger-soft pendant l'installation.
         let btn_font = 14.08;
         let btn_h = text_size(painter, "Ag", btn_font).y + 22.0 + 2.0;
-        let btn_bottom = h - pad_y;
+        let btn_bottom = panel.bottom() - pad_y;
         let btn_top = btn_bottom - btn_h;
         let footer_border_y = btn_top - 14.0;
         painter.rect_filled(
@@ -4080,26 +5305,27 @@ impl ConsoleScreen {
                     Sense::click(),
                 );
                 paint_cc_row_bg(painter, action_rect, true, a);
+                let focused_ink = theme::with_opacity(theme::dark_text(), a);
                 icons::paint_control_icon(
                     painter,
                     egui::pos2(action_rect.left() + 28.0, action_rect.center().y),
                     22.0,
                     ControlGlyph::SwitchUser,
-                    fade(theme::text_primary()),
+                    focused_ink,
                 );
                 painter.text(
                     egui::pos2(action_rect.left() + 54.0, action_rect.center().y),
                     Align2::LEFT_CENTER,
                     "Changer de compte",
                     FontId::proportional(14.08),
-                    fade(theme::text_primary()),
+                    focused_ink,
                 );
                 painter.text(
                     egui::pos2(action_rect.right() - 14.0, action_rect.center().y),
                     Align2::RIGHT_CENTER,
                     "Entrée",
                     FontId::proportional(11.2),
-                    fade(theme::text_muted()),
+                    theme::with_opacity(theme::dark_text(), a * 0.62),
                 );
                 if resp.clicked() {
                     action_switch_account = true;
@@ -4171,26 +5397,36 @@ impl ConsoleScreen {
                     let rect = row_rects[i];
                     let selected = self.control_power_focus.min(1) == i;
                     paint_cc_row_bg(painter, rect, selected, a);
+                    let ink = if selected {
+                        theme::with_opacity(theme::dark_text(), a)
+                    } else {
+                        fade(theme::text_primary())
+                    };
+                    let detail_color = if selected {
+                        theme::with_opacity(theme::dark_text(), a * 0.62)
+                    } else {
+                        fade(theme::text_secondary())
+                    };
                     icons::paint_control_icon(
                         painter,
                         egui::pos2(rect.left() + 28.0, rect.center().y),
                         22.0,
                         *glyph,
-                        fade(theme::text_primary()),
+                        ink,
                     );
                     painter.text(
                         egui::pos2(rect.left() + 54.0, rect.center().y - 9.0),
                         Align2::LEFT_CENTER,
                         *label,
                         FontId::proportional(14.08),
-                        fade(theme::text_primary()),
+                        ink,
                     );
                     painter.text(
                         egui::pos2(rect.left() + 54.0, rect.center().y + 10.0),
                         Align2::LEFT_CENTER,
                         *detail,
                         FontId::proportional(11.52),
-                        fade(theme::text_secondary()),
+                        detail_color,
                     );
                 }
             }
@@ -4401,69 +5637,32 @@ fn clamp_panel_x(desired: f32, panel_w: f32, full: Rect) -> f32 {
     )
 }
 
-/// Panneau de verre sombre du centre de contrôle (comme le popup « Power » PS5) : ombre en
-/// deux couches, reflet supérieur et arête éclairée.
+/// Panneau de verre sombre du centre de contrôle (même carte que les menus PS5).
 fn paint_cc_panel(painter: &Painter, rect: Rect, alpha: f32) {
-    let radius = CornerRadius::same(20);
-    let a = |v: f32| (v * alpha) as u8;
-    paint_soft_shadow(
-        painter,
-        rect.translate(Vec2::new(0.0, 22.0)).expand(4.0),
-        CornerRadius::same(24),
-        rgba(0, 0, 0, a(150.0)),
-        46.0,
-    );
-    paint_soft_shadow(
-        painter,
-        rect.translate(Vec2::new(0.0, 4.0)),
-        radius,
-        rgba(0, 0, 0, a(90.0)),
-        12.0,
-    );
-    painter.rect_filled(rect, radius, rgba(14, 18, 28, a(244.0)));
-    let sheen = Rect::from_min_size(
-        egui::pos2(rect.left() + 14.0, rect.top() + 1.0),
-        Vec2::new(rect.width() - 28.0, (rect.height() * 0.4).min(120.0)),
-    );
-    art::gradient_vertical(
-        painter,
-        sheen,
-        rgba(255, 255, 255, a(13.0)),
-        rgba(255, 255, 255, 0),
-    );
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, rgba(255, 255, 255, a(40.0))),
-        StrokeKind::Inside,
-    );
-    painter.hline(
-        rect.x_range().shrink(20.0),
-        rect.top() + 1.0,
-        Stroke::new(1.0, rgba(255, 255, 255, a(64.0))),
-    );
+    paint_ps5_panel(painter, rect, CornerRadius::same(20), alpha);
 }
 
 /// Ligne de panneau : liseré blanc fin et halo discret quand elle est focalisée.
 fn paint_cc_row_bg(painter: &Painter, rect: Rect, focused: bool, alpha: f32) {
-    let radius = CornerRadius::same(12);
     if focused {
-        paint_soft_shadow(
-            painter,
-            rect,
-            radius,
-            rgba(255, 255, 255, (10.0 * alpha) as u8),
-            16.0,
-        );
-        painter.rect_filled(rect, radius, rgba(255, 255, 255, (24.0 * alpha) as u8));
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, rgba(255, 255, 255, (120.0 * alpha) as u8)),
-            StrokeKind::Inside,
-        );
+        if alpha >= 0.999 {
+            paint_focus_pill(painter, rect);
+        } else {
+            let radius = CornerRadius::same(12);
+            painter.rect_filled(rect, radius, rgba(246, 248, 252, (243.0 * alpha) as u8));
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, rgba(255, 255, 255, (255.0 * alpha) as u8)),
+                StrokeKind::Inside,
+            );
+        }
     } else {
-        painter.rect_filled(rect, radius, rgba(255, 255, 255, (6.0 * alpha) as u8));
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(12),
+            rgba(255, 255, 255, (8.0 * alpha) as u8),
+        );
     }
 }
 
@@ -4508,13 +5707,14 @@ fn paint_ghost_glyph_pill(
 }
 
 /// Texte en deux parties séparées par une flèche vectorielle (« → » absent de la police egui).
-fn paint_label_with_arrow(
+fn paint_label_with_arrow_colored(
     painter: &Painter,
     left: f32,
     cy: f32,
     size: f32,
     before: &str,
     after: &str,
+    color: Color32,
 ) {
     let w_before = text_size(painter, before, size).x;
     let gap = size * 0.34;
@@ -4524,11 +5724,11 @@ fn paint_label_with_arrow(
         Align2::LEFT_CENTER,
         before,
         FontId::proportional(size),
-        Color32::WHITE,
+        color,
     );
     let x0 = left + w_before + gap;
     let x1 = x0 + arrow_len;
-    let stroke = Stroke::new((size * 0.115).max(1.2), Color32::WHITE);
+    let stroke = Stroke::new((size * 0.115).max(1.2), color);
     painter.line_segment([egui::pos2(x0, cy), egui::pos2(x1, cy)], stroke);
     let head = arrow_len * 0.36;
     painter.line_segment(
@@ -4544,7 +5744,7 @@ fn paint_label_with_arrow(
         Align2::LEFT_CENTER,
         after,
         FontId::proportional(size),
-        Color32::WHITE,
+        color,
     );
 }
 
@@ -4624,14 +5824,27 @@ mod tests {
         screen.state.game_index = last_game;
         screen.carousel_position = last_game as isize;
 
+        // Après le dernier jeu vient l'application « Bibliothèque de jeux », puis le 1er jeu.
         screen.step_carousel(true, 1, now);
-        assert_eq!(screen.state.game_index, 0);
+        assert!(screen.state.library_app_focus);
+        assert_eq!(screen.state.game_index, last_game);
         assert_eq!(screen.carousel_position, GAMES.len() as isize);
         assert_eq!(
             screen.scroll.value(now + Duration::from_secs(1)),
             carousel_scroll_target(GAMES.len() as isize)
         );
 
+        screen.step_carousel(true, 1, now);
+        assert!(!screen.state.library_app_focus);
+        assert_eq!(screen.state.game_index, 0);
+        assert_eq!(screen.carousel_position, GAMES.len() as isize + 1);
+        assert_eq!(
+            screen.scroll.value(now + Duration::from_secs(1)),
+            carousel_scroll_target(GAMES.len() as isize + 1)
+        );
+
+        screen.step_carousel(true, -1, now);
+        assert!(screen.state.library_app_focus);
         screen.step_carousel(true, -1, now);
         assert_eq!(screen.state.game_index, last_game);
         assert_eq!(screen.carousel_position, last_game as isize);
@@ -4754,5 +5967,148 @@ mod tests {
         screen.handle(Action::Right, now);
         screen.handle(Action::Back, now);
         assert_eq!(screen.state.layer, Layer::Home);
+    }
+
+    #[test]
+    fn application_bibliotheque_s_ouvre_depuis_l_accueil() {
+        let mut screen = ConsoleScreen::new(Box::new(SilentAudio::default()));
+        let now = Instant::now();
+        screen.state.layer = Layer::Home;
+        screen.state.tab = Tab::Games;
+        screen.state.game_index = 0;
+        screen.carousel_position = 0;
+
+        // À gauche du premier jeu : la tuile-application « Bibliothèque de jeux ».
+        screen.handle(Action::Left, now);
+        assert!(screen.state.library_app_focus);
+        assert_eq!(screen.state.layer, Layer::Home);
+        assert_eq!(screen.carousel_position, -1);
+        screen.handle(Action::Accept, now);
+        assert_eq!(screen.state.layer, Layer::Library);
+        assert_eq!(screen.state.library_index, 0);
+        assert_eq!(screen.current_media().hero, GAMES[0].media.hero);
+
+        // Échap referme l'application et retrouve l'accueil, jeu sélectionné aligné.
+        screen.handle(Action::Back, now);
+        assert_eq!(screen.state.layer, Layer::Home);
+        assert_eq!(screen.state.tab, Tab::Games);
+        assert_eq!(screen.state.game_index, 0);
+        assert_eq!(screen.carousel_position, 0);
+        assert!(!screen.state.library_app_focus);
+    }
+
+    #[test]
+    fn bibliotheque_navigation_filtres_tri_et_options() {
+        let mut screen = ConsoleScreen::new(Box::new(SilentAudio::default()));
+        let now = Instant::now();
+        screen.state.layer = Layer::Home;
+        screen.open_library(now);
+        assert_eq!(screen.state.layer, Layer::Library);
+
+        // Grille : droite/gauche change de jeu et lance un fondu de héros.
+        screen.handle(Action::Right, now);
+        assert_eq!(screen.state.library_index, 1);
+        assert_eq!(screen.hero_prev, Some(GAMES[0].media.hero));
+        screen.handle(Action::Left, now);
+        assert_eq!(screen.state.library_index, 0);
+
+        // Tri : touche T (ou clic) cycle Plus récents → A → Z → Temps de jeu.
+        screen.handle(Action::Sort, now);
+        assert_eq!(screen.state.library_sort, LibrarySort::Alpha);
+        let alpha = screen.library_items();
+        assert!(
+            alpha
+                .windows(2)
+                .all(|pair| GAMES[pair[0]].title.to_lowercase()
+                    <= GAMES[pair[1]].title.to_lowercase())
+        );
+        screen.handle(Action::Sort, now);
+        assert_eq!(screen.state.library_sort, LibrarySort::Hours);
+        screen.handle(Action::Sort, now);
+        assert_eq!(screen.state.library_sort, LibrarySort::Recent);
+
+        // Haut depuis la première rangée : focus sur les filtres ; droite change de filtre.
+        screen.state.library_index = screen.library_items()[0];
+        screen.handle(Action::Up, now);
+        assert!(screen.state.library_filter_focus);
+        screen.handle(Action::Right, now);
+        assert_eq!(screen.state.library_filter, LibraryFilter::Installed);
+        assert!(screen
+            .library_items()
+            .iter()
+            .all(|i| screen.game_installed(*i)));
+        screen.handle(Action::Back, now);
+        assert!(!screen.state.library_filter_focus);
+        assert_eq!(screen.state.layer, Layer::Library);
+
+        // Options PS5 du jeu (F / Details) : lancement puis fermeture.
+        screen.state.library_index = 0;
+        screen.state.library_filter = LibraryFilter::All;
+        screen.handle(Action::Details, now);
+        let menu = screen.options.expect("menu d'options ouvert");
+        assert_eq!(menu.game, 0);
+        assert_eq!(menu.focus, 0);
+        let entries = game_option_entries(false);
+        assert_eq!(
+            entries[0],
+            (OptionAction::Launch, "Lancer le jeu", OptionGlyph::Play)
+        );
+        assert!(entries
+            .iter()
+            .any(|(_, label, _)| *label == "Vérifier les mises à jour"));
+        assert!(entries
+            .iter()
+            .any(|(_, label, _)| *label == "Gérer le contenu du jeu"));
+        screen.handle(Action::Down, now);
+        assert_eq!(screen.options.unwrap().focus, 1);
+        screen.handle(Action::Back, now);
+        assert!(screen.options.is_none());
+
+        // Lancer un jeu installé depuis la bibliothèque : retour à la bibliothèque.
+        screen.handle(Action::Details, now);
+        screen.handle(Action::Accept, now);
+        assert_eq!(screen.state.layer, Layer::Launch);
+        assert_eq!(screen.state.running_game, Some(0));
+        assert_eq!(screen.launch_return, Layer::Library);
+        screen.finish_launch();
+        assert_eq!(screen.state.layer, Layer::Library);
+
+        // Le jeu en cours propose « Fermer le jeu » en premier.
+        screen.handle(Action::Details, now);
+        let entries = game_option_entries(true);
+        assert_eq!(
+            entries[0],
+            (OptionAction::Close, "Fermer le jeu", OptionGlyph::Close)
+        );
+        let closing_now = now + Duration::from_secs(1);
+        screen.handle(Action::Accept, closing_now);
+        assert_eq!(screen.state.layer, Layer::Closing);
+        let mid = screen.closing_progress(closing_now + Duration::from_millis(1000));
+        assert!((mid - 0.5).abs() < 0.01, "progression : {mid}");
+        screen.finish_closing(closing_now + Duration::from_millis(2000));
+        assert_eq!(screen.state.layer, Layer::Library);
+        assert_eq!(screen.state.running_game, None);
+        assert!(screen.state.status.contains("fermé"));
+
+        // Échap quitte la bibliothèque vers l'accueil.
+        screen.handle(Action::Back, closing_now);
+        assert_eq!(screen.state.layer, Layer::Home);
+    }
+
+    #[test]
+    fn ecran_de_fermeture_se_termine_par_action_ou_par_temps() {
+        let mut screen = ConsoleScreen::new(Box::new(SilentAudio::default()));
+        let now = Instant::now();
+        screen.state.layer = Layer::Library;
+        screen.state.running_game = Some(1);
+        screen.state.library_index = 1;
+        screen.start_closing(1, now);
+        assert_eq!(screen.state.layer, Layer::Closing);
+        assert_eq!(screen.closing_game, Some(1));
+        // Toute validation ou Échap referme immédiatement l'écran.
+        assert!(!screen.handle(Action::Accept, now + Duration::from_millis(300)));
+        assert_eq!(screen.state.layer, Layer::Library);
+        assert_eq!(screen.state.running_game, None);
+        assert_eq!(screen.closing_game, None);
     }
 }

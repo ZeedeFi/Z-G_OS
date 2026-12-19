@@ -1,14 +1,45 @@
 # Journal des modifications
 
-## Non publié — Audio : voix unique et mixage rééquilibré
+## Non publié — Nouveau pack audio (sons UI Steam Deck) et voix unique
 
+- Ancien pack de 32 effets remplacé par les 21 WAV fournis (`crates/zos-ui/assets/audio/`),
+  conservés à côté de `bgm_home.flac`. Chaque action a sa variante dédiée dans `Sfx` :
+  validation, lancement, retour/annulation, ouverture/fermeture de menu, ouverture/fermeture du
+  centre de contrôle, changement d'onglet par clic (`tab_transition_01`) ou par gâchette
+  (`bumper_end` / `bumper_end_02`), interrupteurs, curseurs, toast d'installation terminée,
+  notification système, bienvenue. Détail complet dans `assets/audio/MANIFEST.md`.
+- Les WAV stéréo 44,1 ou 48 kHz sont convertis en mono 48 kHz par `UniformSourceIterator`
+  au pré-décodage, puis normalisés une seule fois.
+- Câblage spécifique ajouté : `AchievementToast` à la fin d'une installation, `TabNext` /
+  `TabPrev` pour les gâchettes d'onglet, `SliderUp` / `SliderDown` pour le tri et les filtres
+  de la bibliothèque.
 - Les effets jouent sur une **voix unique** (`SfxVoice` dans `audio.rs`) : tout nouveau son coupe
   immédiatement le précédent, comme sur PS3/PS4/PS5. Fini l'empilement des sons de navigation
   lors d'un défilement rapide du carrousel et les résidus qui cassaient la sortie.
 - Mixage : musique de fond à **65 %**, effets/navigation/sons système à **80 %**, son de fête
   (bienvenue) à **60 %**. Le mode muet produit un silence net sans vider la file.
-- Les WAV d'effets sont vérifiés mono 48 kHz (format attendu par la voix).
-- Tests ajoutés : interruption immédiate, muet, mixage, format des assets.
+- Tests mis à jour : interruption immédiate, muet, mixage, conversion mono 48 kHz et
+  pré-décodage des 23 variantes.
+
+## Non publié — Applications, bibliothèque de jeux et menus façon PS5
+
+- La bibliothèque de jeux n'est plus un onglet mais une **application** ouverte depuis une
+  tuile « Bibliothèque de jeux » à la fin du carrousel Jeux (`Layer::Library`). Échap la referme
+  et rend la main à l'accueil ; lancer un jeu depuis la bibliothèque y revient à la fin du fondu.
+- Bibliothèque PS5 : grille 5 colonnes, pilules de filtres (« Votre collection », « Installés »,
+  « PC », « Natifs »), tri « Plus récents » / « A → Z » / « Temps de jeu » (touche T ou stick
+  droit), tuile sélectionnée agrandie avec badge plateforme, titre, badge « En cours » et
+  repères clavier/manette.
+- Menu d'options d'un jeu en pop-up PS5 translucide : lancer/fermer, vérifier les mises à jour,
+  gérer le contenu (tiroir Lutris), supprimer, informations, notes de propriété
+  intellectuelle, version. Un jeu en cours propose « Fermer le jeu » en premier.
+- Écran de fermeture « Fermeture du jeu ou de l'application… » (`Layer::Closing`) avec
+  vignette, titre et barre de progression (2 s, validable ou annulable), puis retour à la
+  bibliothèque.
+- Réglages, popover, tiroir Lutris et centre de contrôle restylés en cartes PS5 arrondies
+  translucides : lignes en pastille blanche lumineuse, icônes vectorielles et texte sombre.
+- Tests ajoutés : ouverture/fermeture de l'application bibliothèque, navigation, filtres, tri,
+  options, lancement/fermeture de jeu et écran de fermeture.
 
 ## Non publié — Refonte visuelle premium de `zos-ui`
 

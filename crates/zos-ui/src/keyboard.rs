@@ -180,9 +180,12 @@ impl<L: KeyboardLayout> VirtualKeyboard<L> {
             },
             // Les actions de navigation entre onglets, détails et son n'ont pas de sens
             // dans le clavier virtuel du squelette.
-            Action::NextTab | Action::PrevTab | Action::Details | Action::Mute | Action::Quit => {
-                false
-            }
+            Action::NextTab
+            | Action::PrevTab
+            | Action::Details
+            | Action::Sort
+            | Action::Mute
+            | Action::Quit => false,
         }
     }
 }

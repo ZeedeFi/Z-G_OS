@@ -8,6 +8,7 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use rodio::source::UniformSourceIterator;
 use rodio::{ChannelCount, Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 
 /// Musique de fond à 65 %.
@@ -18,7 +19,8 @@ const SFX_VOLUME: f32 = 0.80;
 const WELCOME_VOLUME: f32 = 0.60;
 const SFX_TARGET_PEAK: f32 = 0.708;
 const SFX_MAX_GAIN: f32 = 24.0;
-/// Tous les WAV d'effets embarqués sont mono 48 kHz ; le mixer les adapte à la sortie.
+/// Les effets sont pré-convertis en mono 48 kHz pour la voix unique : les WAV fournis
+/// peuvent être stéréo et en 44,1 kHz ou 48 kHz, le mixage s'adapte à la sortie.
 const SFX_CHANNELS: ChannelCount = 1;
 const SFX_SAMPLE_RATE: u32 = 48_000;
 
@@ -30,24 +32,50 @@ type SfxCache = HashMap<SfxKey, DecodedSfx>;
 
 /// Musique de fond de l'accueil (FLAC sans perte 16 bits / 44,1 kHz, 10:56).
 pub const BGM_HOME: &[u8] = include_bytes!("../assets/audio/bgm_home.flac");
-pub const FOCUS_MOVE: &[u8] = include_bytes!("../assets/audio/sfx_focus_move.wav");
-pub const KEYBOARD_FOCUS: &[u8] = include_bytes!("../assets/audio/sfx_keyboard_focus.wav");
-pub const CONFIRM: &[u8] = include_bytes!("../assets/audio/sfx_confirm.wav");
-pub const CANCEL: &[u8] = include_bytes!("../assets/audio/sfx_cancel.wav");
-pub const DIALOG_POPUP: &[u8] = include_bytes!("../assets/audio/sfx_dialog_popup.wav");
-pub const DIALOG_ERROR: &[u8] = include_bytes!("../assets/audio/sfx_open_error_dialog.wav");
-pub const ERROR: &[u8] = include_bytes!("../assets/audio/sfx_error.wav");
-pub const ERROR_TOAST: &[u8] = include_bytes!("../assets/audio/sfx_error_toast.wav");
-pub const NOTIFICATION: &[u8] = include_bytes!("../assets/audio/sfx_notification.wav");
-pub const WELCOME: &[u8] = include_bytes!("../assets/audio/sfx_welcome.wav");
-pub const OPEN_CONTROL_CENTER: &[u8] =
-    include_bytes!("../assets/audio/sfx_open_control_center.wav");
-pub const CLOSE_CONTROL_CENTER: &[u8] =
-    include_bytes!("../assets/audio/sfx_close_control_center.wav");
-pub const ERROR_TEXT_BOX: &[u8] = include_bytes!("../assets/audio/sfx_error_text_box.wav");
-pub const SWITCH_ON: &[u8] = include_bytes!("../assets/audio/sfx_switch_on.wav");
-pub const SWITCH_OFF: &[u8] = include_bytes!("../assets/audio/sfx_switch_off.wav");
-pub const SLIDER: &[u8] = include_bytes!("../assets/audio/sfx_slider.wav");
+/// Navigation générale (souris, flèches, manette).
+pub const FOCUS_MOVE: &[u8] = include_bytes!("../assets/audio/deck_ui_navigation.wav");
+/// Navigation secondaire / focus clavier (fourni identique à la navigation).
+pub const MISC_10: &[u8] = include_bytes!("../assets/audio/deck_ui_misc_10.wav");
+/// Saisie de caractères dans le clavier virtuel.
+pub const TYPING: &[u8] = include_bytes!("../assets/audio/deck_ui_typing.wav");
+/// Validation / confirmation (OK).
+pub const CONFIRM: &[u8] =
+    include_bytes!("../assets/audio/deck_ui_default_activation_and_confirmation_or_ok.wav");
+/// Lancement d'un jeu.
+pub const LAUNCH_GAME: &[u8] = include_bytes!("../assets/audio/deck_ui_launch_game.wav");
+/// Sortie / retour en arrière (quitter un détail de jeu).
+pub const CANCEL: &[u8] = include_bytes!("../assets/audio/deck_ui_out_of_game_detail.wav");
+/// Fermeture d'une fenêtre modale / d'un menu d'options.
+pub const CLOSE_MODAL: &[u8] = include_bytes!("../assets/audio/deck_ui_hide_back_modal.wav");
+/// Ouverture d'un détail de jeu / information neutre.
+pub const INTO_GAME_DETAIL: &[u8] = include_bytes!("../assets/audio/deck_ui_into_game_detail.wav");
+/// Ouverture d'une fenêtre modale / du centre de contrôle.
+pub const SHOW_MODAL: &[u8] = include_bytes!("../assets/audio/deck_ui_show_modal.wav");
+/// Ouverture d'un panneau latéral (section de réglages, tiroir, application).
+pub const SIDE_MENU_FLY_IN: &[u8] = include_bytes!("../assets/audio/deck_ui_side_menu_fly_in.wav");
+/// Changement d'onglet par clic.
+pub const TAB_TRANSITION: &[u8] = include_bytes!("../assets/audio/deck_ui_tab_transition_01.wav");
+/// Changement d'onglet suivant (gâchette/bouton suivant).
+pub const BUMPER_END: &[u8] = include_bytes!("../assets/audio/deck_ui_bumper_end.wav");
+/// Changement d'onglet précédent (gâchette/bouton précédent).
+pub const BUMPER_END_02: &[u8] = include_bytes!("../assets/audio/deck_ui_bumper_end_02.wav");
+/// Toast d'installation / succès.
+pub const ACHIEVEMENT_TOAST: &[u8] =
+    include_bytes!("../assets/audio/deck_ui_achievement_toast.wav");
+/// Toast système / notification.
+pub const MESSAGE_TOAST: &[u8] = include_bytes!("../assets/audio/deck_ui_message_toast.wav");
+/// Son de fête de l'animation de bienvenue.
+pub const WELCOME: &[u8] = include_bytes!("../assets/audio/bienvenu.wav");
+/// Fermeture du centre de contrôle.
+pub const CLOSE_CONTROL_CENTER: &[u8] = include_bytes!("../assets/audio/controlecenter ferme.wav");
+/// Interrupteur activé.
+pub const SWITCH_ON: &[u8] = include_bytes!("../assets/audio/deck_ui_switch_toggle_on.wav");
+/// Interrupteur désactivé.
+pub const SWITCH_OFF: &[u8] = include_bytes!("../assets/audio/deck_ui_switch_toggle_off.wav");
+/// Curseur vers le haut / option précédente.
+pub const SLIDER_UP: &[u8] = include_bytes!("../assets/audio/deck_ui_slider_up.wav");
+/// Curseur vers le bas / option suivante.
+pub const SLIDER_DOWN: &[u8] = include_bytes!("../assets/audio/deck_ui_slider_down.wav");
 
 /// Effets disponibles et rôles réellement utilisés par l'écran console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,13 +85,11 @@ pub enum Sfx {
     BgmHome,
     FocusMove,
     KeyboardFocus,
+    Typing,
     Cancel,
     DialogNeutral,
-    DialogOpen,
-    DialogError,
-    Error,
-    ErrorToast,
     Notification,
+    AchievementToast,
     Welcome,
     OpenControlCenter,
     CloseControlCenter,
@@ -71,10 +97,12 @@ pub enum Sfx {
     CloseOptionMenu,
     ChangePanel,
     ChangePanelAlt,
+    TabNext,
+    TabPrev,
     SwitchOn,
     SwitchOff,
-    Slider,
-    ErrorTextBox,
+    SliderUp,
+    SliderDown,
 }
 
 const ALL_SFX: &[Sfx] = &[
@@ -82,13 +110,11 @@ const ALL_SFX: &[Sfx] = &[
     Sfx::Launch,
     Sfx::FocusMove,
     Sfx::KeyboardFocus,
+    Sfx::Typing,
     Sfx::Cancel,
     Sfx::DialogNeutral,
-    Sfx::DialogOpen,
-    Sfx::DialogError,
-    Sfx::Error,
-    Sfx::ErrorToast,
     Sfx::Notification,
+    Sfx::AchievementToast,
     Sfx::Welcome,
     Sfx::OpenControlCenter,
     Sfx::CloseControlCenter,
@@ -96,34 +122,40 @@ const ALL_SFX: &[Sfx] = &[
     Sfx::CloseOptionMenu,
     Sfx::ChangePanel,
     Sfx::ChangePanelAlt,
+    Sfx::TabNext,
+    Sfx::TabPrev,
     Sfx::SwitchOn,
     Sfx::SwitchOff,
-    Sfx::Slider,
-    Sfx::ErrorTextBox,
+    Sfx::SliderUp,
+    Sfx::SliderDown,
 ];
 
 impl Sfx {
     /// Octets du son intégré au binaire.
     pub fn asset(self) -> &'static [u8] {
         match self {
-            Sfx::FocusMove | Sfx::ChangePanel | Sfx::ChangePanelAlt => FOCUS_MOVE,
-            Sfx::Slider => SLIDER,
-            Sfx::Confirm | Sfx::Launch => CONFIRM,
-            Sfx::Cancel | Sfx::CloseOptionMenu => CANCEL,
-            Sfx::DialogOpen | Sfx::OpenOptionMenu => DIALOG_POPUP,
+            Sfx::Confirm => CONFIRM,
+            Sfx::Launch => LAUNCH_GAME,
             Sfx::BgmHome => BGM_HOME,
-            Sfx::KeyboardFocus => KEYBOARD_FOCUS,
-            Sfx::DialogNeutral => CONFIRM,
-            Sfx::DialogError => DIALOG_ERROR,
-            Sfx::Error => ERROR,
-            Sfx::ErrorToast => ERROR_TOAST,
-            Sfx::Notification => NOTIFICATION,
+            Sfx::FocusMove => FOCUS_MOVE,
+            Sfx::KeyboardFocus => MISC_10,
+            Sfx::Typing => TYPING,
+            Sfx::Cancel => CANCEL,
+            Sfx::DialogNeutral => INTO_GAME_DETAIL,
+            Sfx::Notification => MESSAGE_TOAST,
+            Sfx::AchievementToast => ACHIEVEMENT_TOAST,
             Sfx::Welcome => WELCOME,
-            Sfx::OpenControlCenter => OPEN_CONTROL_CENTER,
+            Sfx::OpenControlCenter | Sfx::OpenOptionMenu => SHOW_MODAL,
             Sfx::CloseControlCenter => CLOSE_CONTROL_CENTER,
+            Sfx::CloseOptionMenu => CLOSE_MODAL,
+            Sfx::ChangePanel => TAB_TRANSITION,
+            Sfx::ChangePanelAlt => SIDE_MENU_FLY_IN,
+            Sfx::TabNext => BUMPER_END,
+            Sfx::TabPrev => BUMPER_END_02,
             Sfx::SwitchOn => SWITCH_ON,
             Sfx::SwitchOff => SWITCH_OFF,
-            Sfx::ErrorTextBox => ERROR_TEXT_BOX,
+            Sfx::SliderUp => SLIDER_UP,
+            Sfx::SliderDown => SLIDER_DOWN,
         }
     }
 
@@ -317,17 +349,13 @@ impl RodioAudio {
             }
             match Decoder::new(Cursor::new(asset)) {
                 Ok(decoder) => {
-                    let channels = decoder.channels();
-                    let sample_rate = decoder.sample_rate();
-                    if channels != SFX_CHANNELS || sample_rate != SFX_SAMPLE_RATE {
-                        eprintln!(
-                            "Z-G OS UI : effet audio au format inattendu ({sfx:?}) : {channels} canaux, {sample_rate} Hz"
-                        );
-                        continue;
-                    }
-                    let mut data: Vec<f32> = decoder.collect();
+                    // Les WAV fournis sont stéréo (44,1 ou 48 kHz) : on les ramène au format
+                    // interne de la voix unique (mono 48 kHz), puis on normalise le pic.
+                    let converted =
+                        UniformSourceIterator::new(decoder, SFX_CHANNELS, SFX_SAMPLE_RATE);
+                    let mut data: Vec<f32> = converted.collect();
                     normalize_sfx(&mut data);
-                    samples.insert(key, (channels, sample_rate, Arc::from(data)));
+                    samples.insert(key, (SFX_CHANNELS, SFX_SAMPLE_RATE, Arc::from(data)));
                 }
                 Err(error) => {
                     eprintln!("Z-G OS UI : effet audio illisible ({sfx:?}) : {error}");
@@ -416,13 +444,20 @@ mod tests {
         for sfx in [
             Sfx::FocusMove,
             Sfx::KeyboardFocus,
+            Sfx::Typing,
             Sfx::Cancel,
-            Sfx::DialogOpen,
+            Sfx::DialogNeutral,
+            Sfx::OpenOptionMenu,
             Sfx::Welcome,
             Sfx::OpenControlCenter,
             Sfx::CloseControlCenter,
             Sfx::Notification,
-            Sfx::ErrorTextBox,
+            Sfx::AchievementToast,
+            Sfx::Launch,
+            Sfx::TabNext,
+            Sfx::TabPrev,
+            Sfx::SliderUp,
+            Sfx::SliderDown,
         ] {
             assert!(!sfx.asset().is_empty());
         }
@@ -431,14 +466,20 @@ mod tests {
     #[test]
     fn actions_ui_distinctes_utilisent_des_assets_distincts() {
         assert_ne!(Sfx::FocusMove.asset(), Sfx::Confirm.asset());
-        assert_ne!(Sfx::FocusMove.asset(), Sfx::KeyboardFocus.asset());
         assert_ne!(Sfx::Cancel.asset(), Sfx::Confirm.asset());
         assert_ne!(Sfx::Welcome.asset(), Sfx::Notification.asset());
         assert_ne!(Sfx::ChangePanel.asset(), Sfx::OpenOptionMenu.asset());
+        assert_ne!(Sfx::OpenOptionMenu.asset(), Sfx::CloseOptionMenu.asset());
         assert_ne!(
             Sfx::OpenControlCenter.asset(),
             Sfx::CloseControlCenter.asset()
         );
+        assert_ne!(Sfx::Notification.asset(), Sfx::AchievementToast.asset());
+        assert_ne!(Sfx::TabNext.asset(), Sfx::TabPrev.asset());
+        assert_ne!(Sfx::SwitchOn.asset(), Sfx::SwitchOff.asset());
+        assert_ne!(Sfx::SliderUp.asset(), Sfx::SliderDown.asset());
+        // Le pack fournit `misc_10` identique octet pour octet à `navigation`.
+        assert_eq!(Sfx::KeyboardFocus.asset(), Sfx::FocusMove.asset());
     }
 
     #[test]
@@ -482,19 +523,23 @@ mod tests {
     }
 
     #[test]
-    fn tous_les_effets_sont_mono_48_khz() {
+    fn tous_les_effets_sont_convertis_en_mono_48_khz() {
         for sfx in ALL_SFX {
             if sfx.is_bgm() {
                 continue;
             }
             let decoder =
                 Decoder::new(Cursor::new(sfx.asset())).unwrap_or_else(|e| panic!("{sfx:?}: {e}"));
-            assert_eq!(decoder.channels(), SFX_CHANNELS, "canaux de {sfx:?}");
+            // Les WAV du pack sont stéréo 44,1 ou 48 kHz : le mixeur les ramène au format
+            // interne mono 48 kHz de la voix unique.
+            let mut converted = UniformSourceIterator::new(decoder, SFX_CHANNELS, SFX_SAMPLE_RATE);
+            assert_eq!(converted.channels(), SFX_CHANNELS, "canaux de {sfx:?}");
             assert_eq!(
-                decoder.sample_rate(),
+                converted.sample_rate(),
                 SFX_SAMPLE_RATE,
                 "fréquence de {sfx:?}"
             );
+            assert!(converted.next().is_some(), "effet vide : {sfx:?}");
         }
     }
 
@@ -533,7 +578,7 @@ mod tests {
         assert_eq!(Sfx::FocusMove.volume(), 0.80);
         assert_eq!(Sfx::Confirm.volume(), 0.80);
         assert_eq!(Sfx::Notification.volume(), 0.80);
-        assert_eq!(Sfx::Error.volume(), 0.80);
+        assert_eq!(Sfx::AchievementToast.volume(), 0.80);
         assert_eq!(Sfx::Welcome.volume(), 0.60);
     }
 }

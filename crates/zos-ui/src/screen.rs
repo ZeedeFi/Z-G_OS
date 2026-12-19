@@ -75,7 +75,7 @@ impl HomeScreen {
                 self.status = "Clavier virtuel ouvert".to_owned();
             }
             Action::Quit => return true,
-            Action::NextTab | Action::PrevTab | Action::Details | Action::Mute => {
+            Action::NextTab | Action::PrevTab | Action::Details | Action::Sort | Action::Mute => {
                 self.status = "Action réservée à la console".to_owned();
             }
         }

@@ -36,7 +36,7 @@ impl ZosApp {
 /// Traduit les touches du clavier en actions de navigation, comme la manette.
 ///
 /// Flèches : naviguer · Entrée/Espace : valider · Échap/Retour arrière : revenir ·
-/// Q/E ou Page préc./suiv. : onglets · F : détails Lutris · M : son ·
+/// Q/E ou Page préc./suiv. : onglets · F : options Lutris · T : tri · M : son ·
 /// Tab ou C : centre de contrôle · Ctrl+Q : quitter.
 fn action_from_key(key: Key, modifiers: Modifiers) -> Option<Action> {
     if modifiers.command && key == Key::Q {
@@ -53,6 +53,7 @@ fn action_from_key(key: Key, modifiers: Modifiers) -> Option<Action> {
         Key::Q | Key::PageUp => Some(Action::PrevTab),
         Key::E | Key::PageDown => Some(Action::NextTab),
         Key::F => Some(Action::Details),
+        Key::T => Some(Action::Sort),
         Key::M => Some(Action::Mute),
         _ => None,
     }
@@ -156,6 +157,7 @@ mod tests {
         assert_eq!(action_from_key(Key::E, none), Some(Action::NextTab));
         assert_eq!(action_from_key(Key::Tab, none), Some(Action::Start));
         assert_eq!(action_from_key(Key::F, none), Some(Action::Details));
+        assert_eq!(action_from_key(Key::T, none), Some(Action::Sort));
         assert_eq!(action_from_key(Key::M, none), Some(Action::Mute));
         let ctrl = Modifiers {
             command: true,

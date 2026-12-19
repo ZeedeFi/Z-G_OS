@@ -88,9 +88,19 @@ pub fn paint_ps_chip(
 
 /// Petit pictogramme de section des réglages (trait fin blanc).
 pub fn paint_section_icon(painter: &Painter, rect: Rect, index: usize) {
+    paint_section_icon_colored(
+        painter,
+        rect,
+        index,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 232),
+    );
+}
+
+/// Variante colorée du pictogramme de section (ligne focalisée sur pastille blanche).
+pub fn paint_section_icon_colored(painter: &Painter, rect: Rect, index: usize, color: Color32) {
     let c = rect.center();
     let r = rect.width() * 0.5;
-    let stroke = Stroke::new(1.7, Color32::from_rgba_unmultiplied(255, 255, 255, 232));
+    let stroke = Stroke::new(1.7, color);
     match index % 6 {
         0 => {
             // Livret utilisateur
@@ -305,6 +315,129 @@ pub fn paint_control_icon(
             line(vec![p(3.6, -6.6), p(7.0, -3.2), p(3.6, 0.2)]);
             painter.line_segment([p(7.6, 3.2), p(-7.0, 3.2)], s);
             line(vec![p(-3.6, 0.2), p(-7.0, 3.2), p(-3.6, 6.6)]);
+        }
+    }
+}
+
+/// Pictogrammes vectoriels des menus d'options façon PS5 (24 px de référence).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionGlyph {
+    Play,
+    Close,
+    Updates,
+    Content,
+    Delete,
+    Info,
+    Copyright,
+    Version,
+    Grid,
+    Sort,
+}
+
+/// Trace un pictogramme de menu d'options centré sur `center`, dans un carré `size`.
+pub fn paint_option_icon(
+    painter: &Painter,
+    center: Pos2,
+    size: f32,
+    glyph: OptionGlyph,
+    color: Color32,
+) {
+    let k = size / 24.0;
+    let s = Stroke::new((1.8 * k).max(1.2), color);
+    let p = |x: f32, y: f32| center + Vec2::new(x * k, y * k);
+    let line = |points: Vec<Pos2>| {
+        painter.add(egui::Shape::line(points, s));
+    };
+    match glyph {
+        OptionGlyph::Play => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(-4.8, -6.8), p(6.8, 0.0), p(-4.8, 6.8)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        OptionGlyph::Close => {
+            painter.circle_stroke(center, 7.4 * k, s);
+            painter.line_segment([p(-3.1, -3.1), p(3.1, 3.1)], s);
+            painter.line_segment([p(3.1, -3.1), p(-3.1, 3.1)], s);
+        }
+        OptionGlyph::Updates => {
+            // Mise à jour : cercle et flèche montante.
+            painter.circle_stroke(center, 7.4 * k, s);
+            painter.line_segment([p(0.0, 4.0), p(0.0, -3.6)], s);
+            line(vec![p(-3.0, -0.7), p(0.0, -3.7), p(3.0, -0.7)]);
+        }
+        OptionGlyph::Content => {
+            // Boîte / contenu du jeu.
+            let lid = Rect::from_min_max(p(-7.0, -2.6), p(7.0, 6.8));
+            painter.rect_stroke(
+                lid,
+                CornerRadius::same((2.0 * k).round() as u8),
+                s,
+                StrokeKind::Inside,
+            );
+            line(vec![
+                p(-7.0, -2.6),
+                p(-7.0, -4.6),
+                p(-2.5, -4.6),
+                p(-2.5, -2.6),
+            ]);
+            line(vec![p(7.0, -2.6), p(7.0, -4.6), p(2.5, -4.6), p(2.5, -2.6)]);
+            painter.line_segment([p(0.0, -2.6), p(0.0, 0.4)], s);
+        }
+        OptionGlyph::Delete => {
+            // Corbeille.
+            line(vec![p(-7.2, -4.6), p(7.2, -4.6)]);
+            line(vec![
+                p(-2.6, -4.6),
+                p(-2.6, -6.8),
+                p(2.6, -6.8),
+                p(2.6, -4.6),
+            ]);
+            line(vec![p(-5.3, -4.6), p(-4.4, 7.0), p(4.4, 7.0), p(5.3, -4.6)]);
+            painter.line_segment([p(-1.7, -1.6), p(-1.5, 4.0)], s);
+            painter.line_segment([p(1.7, -1.6), p(1.5, 4.0)], s);
+        }
+        OptionGlyph::Info => {
+            painter.circle_stroke(center, 7.5 * k, s);
+            painter.circle_filled(p(0.0, -3.5), 1.25 * k, color);
+            painter.line_segment([p(0.0, -0.7), p(0.0, 4.6)], s);
+        }
+        OptionGlyph::Copyright => {
+            painter.circle_stroke(center, 7.5 * k, s);
+            painter.text(
+                center - Vec2::new(0.0, 0.6 * k),
+                egui::Align2::CENTER_CENTER,
+                "C",
+                egui::FontId::proportional(size * 0.60),
+                color,
+            );
+        }
+        OptionGlyph::Version => {
+            // Dièse « # » (numéro de version).
+            painter.line_segment([p(-2.4, -7.0), p(-3.2, 7.0)], s);
+            painter.line_segment([p(3.2, -7.0), p(2.4, 7.0)], s);
+            painter.line_segment([p(-6.8, -2.2), p(6.8, -2.2)], s);
+            painter.line_segment([p(-6.8, 2.2), p(6.8, 2.2)], s);
+        }
+        OptionGlyph::Grid => {
+            // Grille 2×2 (application Bibliothèque de jeux).
+            for (x, y) in [(-3.5, -3.5), (3.5, -3.5), (-3.5, 3.5), (3.5, 3.5)] {
+                let cell = Rect::from_center_size(p(x, y), Vec2::splat(5.4 * k));
+                painter.rect_stroke(
+                    cell,
+                    CornerRadius::same((1.2 * k).round() as u8),
+                    s,
+                    StrokeKind::Middle,
+                );
+            }
+        }
+        OptionGlyph::Sort => {
+            // Deux flèches alternées (tri).
+            painter.line_segment([p(-4.4, 5.2), p(-4.4, -5.6)], s);
+            line(vec![p(-7.1, -2.9), p(-4.4, -5.8), p(-1.7, -2.9)]);
+            painter.line_segment([p(4.4, -5.2), p(4.4, 5.6)], s);
+            line(vec![p(1.7, 2.9), p(4.4, 5.8), p(7.1, 2.9)]);
         }
     }
 }

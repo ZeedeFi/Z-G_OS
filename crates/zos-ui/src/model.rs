@@ -5,18 +5,18 @@
 pub enum Tab {
     Games,
     Media,
-    Library,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Games, Tab::Media, Tab::Library, Tab::Settings];
+    /// Onglets de la barre supérieure : la bibliothèque de jeux est une application à part,
+    /// ouverte depuis son icône sur l'accueil, et les réglages s'ouvrent par l'engrenage.
+    pub const ALL: [Tab; 2] = [Tab::Games, Tab::Media];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Games => "Jeux",
             Tab::Media => "Média",
-            Tab::Library => "Bibliothèque",
             Tab::Settings => "Réglages",
         }
     }
@@ -41,6 +41,10 @@ pub enum Layer {
     Control,
     /// Mise en veille de la console : écran noir, reprise sur n'importe quelle action.
     Standby,
+    /// Application « Bibliothèque de jeux » (plein écran, ouverte depuis l'accueil).
+    Library,
+    /// Écran « Fermeture du jeu ou de l'application… » avec barre de progression.
+    Closing,
     Launch,
     Drawer,
 }
@@ -515,11 +519,36 @@ impl LibraryFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            LibraryFilter::All => "Tous",
+            LibraryFilter::All => "Votre collection",
             LibraryFilter::Installed => "Installés",
             LibraryFilter::Wine => "Wine / Proton",
             LibraryFilter::Native => "Natif Linux",
         }
+    }
+}
+
+/// Ordre de tri de la bibliothèque de jeux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySort {
+    Recent,
+    Alpha,
+    Hours,
+}
+
+impl LibrarySort {
+    pub const ALL: [LibrarySort; 3] = [LibrarySort::Recent, LibrarySort::Alpha, LibrarySort::Hours];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LibrarySort::Recent => "Plus récents",
+            LibrarySort::Alpha => "A → Z",
+            LibrarySort::Hours => "Temps de jeu",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
     }
 }
 
@@ -734,6 +763,18 @@ pub struct ConsoleState {
     /// Choix courant par ligne de réglage (index dans `options`, 0 = valeur par défaut).
     pub settings_choice: Vec<usize>,
     pub library_filter: LibraryFilter,
+    /// Ordre de tri de la grille de la bibliothèque.
+    pub library_sort: LibrarySort,
+    /// Jeu sélectionné dans la grille de la bibliothèque (index dans `GAMES`).
+    pub library_index: usize,
+    /// Première rangée visible de la grille (défilement vertical de la bibliothèque).
+    pub library_scroll: usize,
+    /// Focus sur la rangée de filtres de la bibliothèque (sinon sur la grille).
+    pub library_filter_focus: bool,
+    /// Focus du carrousel d'accueil sur la tuile « Bibliothèque de jeux ».
+    pub library_app_focus: bool,
+    /// Jeu actuellement lancé (ouvre « Fermer le jeu » dans son menu d'options).
+    pub running_game: Option<usize>,
     pub drawer: DrawerConfig,
     pub clock: String,
     pub muted: bool,
@@ -755,6 +796,12 @@ impl Default for ConsoleState {
             settings_focus_right: false,
             settings_choice: vec![0; settings_choice_count()],
             library_filter: LibraryFilter::All,
+            library_sort: LibrarySort::Recent,
+            library_index: 0,
+            library_scroll: 0,
+            library_filter_focus: false,
+            library_app_focus: false,
+            running_game: None,
             drawer: DrawerConfig::default(),
             clock: "12:00".to_owned(),
             muted: false,
@@ -776,9 +823,11 @@ mod tests {
 
     #[test]
     fn onglets_circulaires() {
+        assert_eq!(Tab::ALL, [Tab::Games, Tab::Media]);
         assert_eq!(Tab::Games.next(), Tab::Media);
-        assert_eq!(Tab::Games.prev(), Tab::Settings);
-        assert_eq!(Tab::Settings.next(), Tab::Games);
+        assert_eq!(Tab::Media.next(), Tab::Games);
+        assert_eq!(Tab::Games.prev(), Tab::Media);
+        assert_eq!(Tab::Media.prev(), Tab::Games);
     }
 
     #[test]
