@@ -9,5 +9,6 @@ license.workspace = true
 # `LaunchedProcess` que `process::LutrisProcess` implémente ; `nix` sert aux signaux.
 [dependencies]
 rusqlite.workspace = true
+serde_json.workspace = true
 zos-games.workspace = true
 nix.workspace = true

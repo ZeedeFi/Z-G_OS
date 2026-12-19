@@ -97,7 +97,7 @@ fn str_field<'a>(payload: &'a Value, id: &str) -> Result<&'a str, AcsError> {
 }
 
 /// Exige l'état `Available` et renvoie le binaire détecté et les chemins résolus.
-fn ready(detector: &LutrisDetector) -> Result<(PathBuf, LutrisPaths), AcsError> {
+pub fn ready(detector: &LutrisDetector) -> Result<(PathBuf, LutrisPaths), AcsError> {
     let report = detector.detect();
     let binary = match report.state {
         LutrisState::Available(install) => install.binary,
@@ -157,6 +157,17 @@ pub fn config_json(id: i64, game: &LutrisGame, cfg: &GameConfig) -> Map<String, 
             keys.insert(key.clone(), Value::String(value.clone()));
         }
         sections.insert(name.to_owned(), Value::Object(keys));
+    }
+    // Une table imbriquée (`env`, `overrides`) est exposée comme objet : les valeurs scalaires
+    // restent inchangées, aucune clé absente n'est fabriquée.
+    for (section, key, values) in cfg.mappings() {
+        if let Some(Value::Object(keys)) = sections.get_mut(section) {
+            let mut table = Map::new();
+            for (subkey, value) in values {
+                table.insert(subkey.clone(), Value::String(value.clone()));
+            }
+            keys.insert(key.clone(), Value::Object(table));
+        }
     }
     let mut m = Map::new();
     m.insert(registry::F_LUTRIS_ID.to_owned(), Value::from(id));

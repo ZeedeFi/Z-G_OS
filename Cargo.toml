@@ -8,6 +8,23 @@ edition = "2021"
 license = "UNLICENSED"
 
 # Versions de référence : rustc 1.85.1. Voir docs/DEPENDENCIES.md.
+# Décodage d'images en tâche de fond : garder les dépendances média optimisées même en profil debug,
+# sinon le décodage PNG 4K et les redimensionnements prennent plusieurs secondes.
+[profile.dev.package.zos-ui]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 [workspace.dependencies]
 serde = { version = "=1.0.197", features = ["derive"] }
 serde_json = "=1.0.114"

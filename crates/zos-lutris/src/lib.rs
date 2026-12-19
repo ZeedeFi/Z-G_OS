@@ -8,6 +8,8 @@
 //! - `/proc` est lu, jamais écrit : aucune ancre de jeu n'est inventée, aucun processus étranger
 //!   n'est adopté ni signalé.
 
+pub mod art;
+pub mod catalog;
 pub mod config;
 pub mod detector;
 pub mod discovery;
@@ -23,11 +25,16 @@ pub mod runner;
 pub mod state;
 pub mod version;
 
+pub use art::{resolve as resolve_art, resolve_all as resolve_all_art, ArtKind, ArtPath};
+pub use catalog::{
+    discover_dependencies, discover_runners, discover_runtimes, Dependency, Runner,
+    RunnerDefinition, RunnerSource, RuntimeComponent,
+};
 pub use config::{ConfigError, GameConfig};
 pub use detector::{LutrisDetector, BINARY_NAME, PACKAGE_NAME};
 pub use discovery::{
-    discover, discover_with_timeout, rename_game, DiscoveryError, LutrisGame, LutrisPaths,
-    DB_BUSY_TIMEOUT,
+    discover, discover_with_timeout, rename_game, DiscoveryError, GameCategory, LutrisGame,
+    LutrisPaths, DB_BUSY_TIMEOUT, KNOWN_COLUMNS,
 };
 pub use env::{Environment, SystemEnvironment};
 pub use launcher::{check_binary, child_environment, parse_game_ref, run_game_uri};

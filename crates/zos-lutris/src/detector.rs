@@ -40,6 +40,12 @@ impl LutrisDetector {
         self.env.as_ref()
     }
 
+    /// Exécuteur de requêtes du détecteur : mêmes doublures en test, mêmes commandes bornées en
+    /// production. Aucune différence de comportement entre la détection et l'inventaire.
+    pub fn command_runner(&self) -> &dyn CommandRunner {
+        self.runner.as_ref()
+    }
+
     /// Contrôle du binaire avant lancement : chemin absolu, exécutable, inchangé depuis la détection.
     pub fn check_binary(&self, path: &Path) -> Result<(), String> {
         crate::launcher::check_binary(path, self.env.as_ref())

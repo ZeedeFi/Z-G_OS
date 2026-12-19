@@ -1,4 +1,4 @@
-# Registre ACS — Version 10
+# Registre ACS — Version 11
 
 Source unique : `acs/registry.tsv`. Ce document et `crates/zos-acs/src/registry.rs` sont générés par `acs/gen_registry.py`. Règles : 8 caractères A-Z et 0-9, signification fixe, jamais réutilisés après retrait.
 
@@ -28,6 +28,8 @@ Source unique : `acs/registry.tsv`. Ce document et `crates/zos-acs/src/registry.
 | OP_LUTRIS_GAME_CONFIG | X7SCSMIW | User | Lire la configuration native d'un jeu Lutris (sections et clés, lecture seule) |
 | OP_LUTRIS_GAME_CONFIG_SET | S2MK5EFQ | User | Modifier ou supprimer une clé de la configuration native d'un jeu Lutris |
 | OP_LUTRIS_GAME_RENAME | SDHEQWI8 | User | Renommer un jeu Lutris (colonne games.name) |
+| OP_LUTRIS_INVENTORY | Z1BTRU74 | User | Inventaire Lutris : chemins, runners, runtimes, dependances (lecture seule) |
+| OP_LUTRIS_GAME_DETAILS | XUWETROL | User | Details complets d un jeu Lutris (colonnes, categories, illustrations, configuration) |
 
 ## Champs
 
@@ -89,6 +91,43 @@ Source unique : `acs/registry.tsv`. Ce document et `crates/zos-acs/src/registry.
 | F_CONFIG_KEY | GJPGE3U8 | Clé d'une section de fichier de jeu |
 | F_CONFIG_VALUE | AXVHAGUW | Valeur scalaire d'une clé de fichier de jeu |
 | F_SECTIONS | FDLQ921U | Sections et clés d'un fichier de jeu (objet section → objet clé → valeur) |
+| F_SORTNAME | XUZTYPS3 | Nom de tri du jeu Lutris |
+| F_INSTALLER_SLUG | NK6ZFOQH | Slug de l installateur Lutris |
+| F_PARENT_SLUG | CBK6D9NM | Slug du jeu parent Lutris |
+| F_GAME_EXECUTABLE | QB843QCT | Executable configure du jeu (colonne inutilisee ou cle game.exe) |
+| F_GAME_UPDATED | SVC3D2CC | Date updated de la ligne games |
+| F_LASTPLAYED | AJT2Q80U | Derniere utilisation (secondes Unix) |
+| F_INSTALLED_AT | I0P5GMR6 | Date d installation (secondes Unix) |
+| F_GAME_YEAR | SDKS0AJC | Annee de sortie du jeu |
+| F_PLAYTIME_HOURS | O3H0NGPM | Temps de jeu Lutris en heures |
+| F_GAME_SERVICE | WNSP2M6S | Service d origine du jeu |
+| F_SERVICE_ID | C53Q6L2H | Identifiant externe du jeu chez le service |
+| F_DISCORD_ID | X4Z57HI3 | Identifiant Discord du jeu |
+| F_CATEGORIES | B6ID836G | Categories associees au jeu |
+| F_IS_HIDDEN | X6DAN64E | Jeu masque via la categorie .hidden |
+| F_IS_FAVORITE | JWRCHE2I | Jeu favori via la categorie favorite |
+| F_ART_PATH | H0LUNNIQ | Chemin d illustration local resolu |
+| F_ART_KIND | S2JZ0UBA | Type d illustration (coverart, banner, icon) |
+| F_ART_EXISTS | WA7YUCCQ | Vrai si le fichier d illustration existe reellement |
+| F_RUNNERS | EVYA1JK1 | Definitions de runners et etat installe |
+| F_RUNTIME_COMPONENTS | PEGMMQ15 | Composants du runtime presents |
+| F_DEPENDENCIES | X47ZC9OJ | Outils systeme detectes |
+| F_CONFIG_DIR | CMVZJTC3 | Repertoire de configuration Lutris |
+| F_DATA_DIR | K53FDRPV | Repertoire de donnees Lutris |
+| F_DB_PATH | RM71D4T0 | Chemin de pga.db |
+| F_GAMES_DIR | N4C06W3S | Repertoire des fichiers YAML de jeu |
+| F_COVERART_DIR | QMOGRLWR | Repertoire des jaquettes |
+| F_BANNERS_DIR | DRA94YXG | Repertoire des bannieres |
+| F_ICONS_DIR | VG6JADKC | Repertoire des icones |
+| F_RUNNER_NAME | C201XCD6 | Nom du runner |
+| F_RUNNER_SOURCE | XGVT7BHC | Origine de la definition (python, json) |
+| F_RUNNER_INSTALLED | PSI17AH9 | Vrai si l installation du runner est prouvee |
+| F_RUNNER_VERSION | VU12P0PX | Version lue sur une commande reelle |
+| F_COMPONENT_VERSION | XYIE8BHZ | Version d un composant du runtime |
+| F_TOOL_AVAILABLE | GON3MD1G | Vrai si un outil systeme est present |
+| F_COMPONENT_NAME | IET0SOMU | Nom du composant runtime |
+| F_TOOL_NAME | MR8MK8BW | Nom de l outil systeme |
+| F_ART | G6S2KS6D | Illustrations locales resolues d un jeu |
 
 ## Codes de réponse
 

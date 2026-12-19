@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::ffi::ErrorCode;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::env::Environment;
 
@@ -28,25 +28,59 @@ pub const DB_BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Colonnes sans lesquelles la lecture est refusée.
 pub const REQUIRED_COLUMNS: &[&str] = &["id", "name", "installed", "configpath"];
 
-/// Colonnes lues si elles existent, ignorées sinon.
-pub const OPTIONAL_COLUMNS: &[&str] = &[
+/// Les 23 colonnes de `games` dans Lutris 0.5.23 (`database/schema.py`). Aucune valeur n'est
+/// inventée : une colonne absente de la base reste `None` dans le modèle.
+pub const KNOWN_COLUMNS: &[&str] = &[
+    "id",
+    "name",
+    "sortname",
     "slug",
-    "runner",
+    "installer_slug",
+    "parent_slug",
     "platform",
+    "runner",
+    "executable",
     "directory",
+    "updated",
+    "lastplayed",
+    "installed",
+    "installed_at",
+    "year",
+    "configpath",
     "has_custom_banner",
     "has_custom_icon",
     "has_custom_coverart_big",
+    "playtime",
+    "service",
+    "service_id",
+    "discord_id",
 ];
+
+/// Catégorie Lutris. `.hidden` et `favorite` sont des catégories réservées, pas des colonnes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameCategory {
+    pub id: i64,
+    pub name: String,
+    pub game_ids: Vec<i64>,
+}
+
+impl GameCategory {
+    /// Catégorie masquante de Lutris (`Game.is_hidden`).
+    pub const HIDDEN: &'static str = ".hidden";
+    /// Catégorie des favoris de Lutris (`Game.is_favorite`).
+    pub const FAVORITE: &'static str = "favorite";
+}
 
 /// Emplacements Lutris résolus pour l'utilisateur courant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LutrisPaths {
     /// `CONFIG_DIR` : contient `lutris.conf` et le dossier `games/`.
     pub config_dir: PathBuf,
-    /// `DATA_DIR` : contient `pga.db` et `coverart/`.
+    /// `DATA_DIR` : contient `pga.db`, `coverart/` et `banners/`.
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
+    /// Racine XDG des données, utilisée par Lutris pour les icônes du bureau.
+    pub data_home: PathBuf,
 }
 
 impl LutrisPaths {
@@ -58,6 +92,20 @@ impl LutrisPaths {
     /// Dossier des illustrations téléchargées ou posées par l'utilisateur (`<DATA_DIR>/coverart`).
     pub fn coverart_dir(&self) -> PathBuf {
         self.data_dir.join("coverart")
+    }
+
+    /// Dossier des bannières (`<DATA_DIR>/banners`).
+    pub fn banners_dir(&self) -> PathBuf {
+        self.data_dir.join("banners")
+    }
+
+    /// Dossier des icônes hicolor de l'utilisateur (`settings.ICON_PATH` de Lutris 0.5.23).
+    pub fn icons_dir(&self) -> PathBuf {
+        self.data_home
+            .join("icons")
+            .join("hicolor")
+            .join("128x128")
+            .join("apps")
     }
 }
 
@@ -98,6 +146,7 @@ impl LutrisPaths {
             config_dir,
             data_dir,
             db_path,
+            data_home,
         })
     }
 }
@@ -121,6 +170,12 @@ fn home_dir(env: &dyn Environment) -> Option<PathBuf> {
 /// Le format est celui de `configparser` : délimiteurs `=` et `:`, commentaires `#` et `;`.
 /// Aucune variable n'est interprétée et aucune valeur n'est exécutée.
 pub fn pga_path_from_conf(content: &str) -> Option<PathBuf> {
+    setting_from_conf(content, "pga_path").map(PathBuf::from)
+}
+
+/// Lit une clé de la section `[lutris]` de `lutris.conf`. Même grammaire que `configparser` :
+/// délimiteurs `=` et `:`, commentaires `#` et `;`, aucune variable interprétée.
+pub fn setting_from_conf(content: &str, key: &str) -> Option<String> {
     let mut in_section = false;
     for raw in content.lines() {
         let line = raw.trim();
@@ -134,15 +189,14 @@ pub fn pga_path_from_conf(content: &str) -> Option<PathBuf> {
         if !in_section {
             continue;
         }
-        let Some((key, value)) = split_setting(line) else {
+        let Some((name, value)) = split_setting(line) else {
             continue;
         };
-        if key == "pga_path" {
+        if name == key {
             let value = value.trim();
-            if value.is_empty() {
-                return None;
+            if !value.is_empty() {
+                return Some(value.to_owned());
             }
-            return Some(PathBuf::from(value));
         }
     }
     None
@@ -161,24 +215,55 @@ fn split_setting(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Un jeu tel que lu dans `pga.db`. Aucun champ n'est déduit ni réparé.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LutrisGame {
     /// `games.id` : identité stable pendant la vie de la base.
     pub id: i64,
     pub name: String,
+    pub sortname: Option<String>,
     /// Non unique dans Lutris : affichage seulement.
     pub slug: Option<String>,
+    pub installer_slug: Option<String>,
+    pub parent_slug: Option<String>,
     pub runner: Option<String>,
     pub platform: Option<String>,
+    /// Colonne déclarée par Lutris 0.5.23 mais jamais écrite par son code cœur.
+    pub executable: Option<String>,
+    pub directory: Option<String>,
+    pub updated: Option<String>,
+    /// `games.lastplayed` : secondes Unix.
+    pub lastplayed: Option<i64>,
     /// `installed = 1` ET `configpath` non vide, comme `Game.is_installed` de Lutris.
     pub installed: bool,
+    /// `games.installed_at` : secondes Unix.
+    pub installed_at: Option<i64>,
+    /// Année de sortie, renseignée par les seuls scripts d'installateur qui la déclarent.
+    pub year: Option<i64>,
     pub config_path: Option<String>,
-    pub directory: Option<String>,
     /// Illustrations personnelles posées par l'utilisateur (`has_custom_*`). Lutris ne stocke pas
     /// l'image elle-même dans `pga.db` : seul le drapeau est connu ici.
     pub custom_icon: bool,
     pub custom_banner: bool,
     pub custom_coverart: bool,
+    /// `games.playtime` : **heures** (REAL) dans Lutris, jamais converti ici.
+    pub playtime_hours: Option<f64>,
+    pub service: Option<String>,
+    pub service_id: Option<String>,
+    pub discord_id: Option<String>,
+    /// Catégories réellement associées au jeu (`categories` / `games_categories`).
+    pub categories: Vec<String>,
+}
+
+impl LutrisGame {
+    /// Vrai si la catégorie réservée `.hidden` est associée au jeu.
+    pub fn is_hidden(&self) -> bool {
+        self.categories.iter().any(|c| c == GameCategory::HIDDEN)
+    }
+
+    /// Vrai si la catégorie réservée `favorite` est associée au jeu.
+    pub fn is_favorite(&self) -> bool {
+        self.categories.iter().any(|c| c == GameCategory::FAVORITE)
+    }
 }
 
 /// Pourquoi la lecture a échoué. Aucun de ces cas n'est corrigé automatiquement.
@@ -242,17 +327,17 @@ pub fn discover_with_timeout(
         return Err(DiscoveryError::SchemaUnknown(missing));
     }
 
-    let mut wanted: Vec<&str> = REQUIRED_COLUMNS.to_vec();
-    for c in OPTIONAL_COLUMNS {
-        if present.iter().any(|p| p == c) {
-            wanted.push(c);
-        }
-    }
+    let wanted: Vec<&str> = KNOWN_COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| present.iter().any(|p| p == c))
+        .collect();
     let sql = format!("SELECT {} FROM games ORDER BY id", wanted.join(", "));
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| DiscoveryError::QueryFailed(e.to_string()))?;
     let index = |name: &str| wanted.iter().position(|c| *c == name);
+    let categories = read_categories(&conn)?;
 
     let rows = stmt
         .query_map([], |row| {
@@ -265,38 +350,65 @@ pub fn discover_with_timeout(
                     None => Ok(None),
                 }
             };
-            let id = match index("id") {
-                Some(i) => row.get::<_, Option<i64>>(i)?.ok_or_else(|| {
-                    rusqlite::Error::InvalidColumnType(i, "id".into(), rusqlite::types::Type::Null)
-                })?,
-                None => {
-                    return Err(rusqlite::Error::InvalidColumnName("id".into()));
+            let number = |i: Option<usize>| -> rusqlite::Result<Option<i64>> {
+                match i {
+                    Some(i) => row.get::<_, Option<i64>>(i),
+                    None => Ok(None),
                 }
             };
-            let installed_flag = match index("installed") {
-                Some(i) => row.get::<_, Option<i64>>(i)?.unwrap_or(0) != 0,
-                None => false,
+            let hours = |i: Option<usize>| -> rusqlite::Result<Option<f64>> {
+                match i {
+                    Some(i) => row.get::<_, Option<f64>>(i),
+                    None => Ok(None),
+                }
             };
+            let id = match number(index("id"))? {
+                Some(id) => id,
+                None => {
+                    return Err(rusqlite::Error::InvalidColumnType(
+                        0,
+                        "id".into(),
+                        rusqlite::types::Type::Null,
+                    ));
+                }
+            };
+            let installed_flag = number(index("installed"))?.unwrap_or(0) != 0;
             let config_path = text(index("configpath"))?;
             let flag = |name: &str| match index(name) {
                 Some(i) => row.get::<_, Option<i64>>(i).map(|v| v.unwrap_or(0) != 0),
                 None => Ok(false),
             };
-            let custom_icon = flag("has_custom_icon")?;
-            let custom_banner = flag("has_custom_banner")?;
-            let custom_coverart = flag("has_custom_coverart_big")?;
+            let mut game_categories = Vec::new();
+            for category in &categories {
+                if category.game_ids.contains(&id) {
+                    game_categories.push(category.name.clone());
+                }
+            }
             Ok(LutrisGame {
                 id,
                 name: text(index("name"))?.unwrap_or_default(),
+                sortname: text(index("sortname"))?,
                 slug: text(index("slug"))?,
+                installer_slug: text(index("installer_slug"))?,
+                parent_slug: text(index("parent_slug"))?,
                 runner: text(index("runner"))?,
                 platform: text(index("platform"))?,
-                installed: installed_flag && config_path.is_some(),
-                config_path,
+                executable: text(index("executable"))?,
                 directory: text(index("directory"))?,
-                custom_icon,
-                custom_banner,
-                custom_coverart,
+                updated: text(index("updated"))?,
+                lastplayed: number(index("lastplayed"))?,
+                installed: installed_flag && config_path.is_some(),
+                installed_at: number(index("installed_at"))?,
+                year: number(index("year"))?,
+                config_path,
+                custom_icon: flag("has_custom_icon")?,
+                custom_banner: flag("has_custom_banner")?,
+                custom_coverart: flag("has_custom_coverart_big")?,
+                playtime_hours: hours(index("playtime"))?,
+                service: text(index("service"))?,
+                service_id: text(index("service_id"))?,
+                discord_id: text(index("discord_id"))?,
+                categories: game_categories,
             })
         })
         .map_err(classify_sql)?;
@@ -306,6 +418,66 @@ pub fn discover_with_timeout(
         games.push(g.map_err(classify_sql)?);
     }
     Ok(games)
+}
+
+/// Lit les catégories et leurs associations. Les deux tables sont optionnelles : une base plus
+/// ancienne donne une liste vide, jamais une erreur ni une catégorie inventée.
+fn read_categories(conn: &Connection) -> Result<Vec<GameCategory>, DiscoveryError> {
+    let has_categories = has_table(conn, "categories")?;
+    let has_links = has_table(conn, "games_categories")?;
+    if !has_categories || !has_links {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare("SELECT id, name FROM categories ORDER BY id")
+        .map_err(classify_sql)?;
+    let names = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(classify_sql)?;
+    let mut categories = Vec::new();
+    for entry in names {
+        let (id, name) = entry.map_err(classify_sql)?;
+        categories.push(GameCategory {
+            id,
+            name,
+            game_ids: Vec::new(),
+        });
+    }
+    let mut stmt = conn
+        .prepare("SELECT game_id, category_id FROM games_categories")
+        .map_err(classify_sql)?;
+    let links = stmt
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+        .map_err(classify_sql)?;
+    for link in links {
+        let (game_id, category_id) = link.map_err(classify_sql)?;
+        if let Some(category) = categories.iter_mut().find(|c| c.id == category_id) {
+            if !category.game_ids.contains(&game_id) {
+                category.game_ids.push(game_id);
+            }
+        }
+    }
+    Ok(categories)
+}
+
+fn has_table(conn: &Connection, table: &str) -> Result<bool, DiscoveryError> {
+    if !table
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Ok(false);
+    }
+    let exists = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+            [table],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(classify_sql)?;
+    Ok(exists.unwrap_or(false))
 }
 
 /// Renomme un jeu : `UPDATE games SET name = ?1 WHERE id = ?2`.
@@ -468,6 +640,93 @@ mod tests {
         assert!(!games[2].installed);
         assert_eq!(games[2].directory, None);
         assert_eq!(games[0].runner.as_deref(), Some("wine"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toutes_les_colonnes_connues_sont_lues_sans_rien_inventer() {
+        let dir = fixture_dir("colonnes");
+        let db = dir.join(DB_FILE_NAME);
+        write_db(
+            &db,
+            "INSERT INTO games (
+                id, name, sortname, slug, installer_slug, parent_slug, platform, runner,
+                executable, directory, updated, lastplayed, installed, installed_at, year,
+                configpath, has_custom_banner, has_custom_icon, has_custom_coverart_big,
+                playtime, service, service_id, discord_id
+             ) VALUES (
+                1, 'Jeu', 'tri', 'jeu', 'install-jeu', 'parent', 'Windows', 'wine',
+                '/jeu.exe', '/jeu', '2026-01-02', 1700000000, 1, 1699999000, 2024,
+                'jeu-1700000000', 1, 0, 1, 12.5, 'gog', '12345', 'discord-1'
+             );",
+        );
+        let games = discover(&db).unwrap();
+        assert_eq!(games.len(), 1);
+        let g = &games[0];
+        assert_eq!(KNOWN_COLUMNS.len(), 23, "schéma complet de Lutris 0.5.23");
+        assert_eq!(g.sortname.as_deref(), Some("tri"));
+        assert_eq!(g.installer_slug.as_deref(), Some("install-jeu"));
+        assert_eq!(g.parent_slug.as_deref(), Some("parent"));
+        assert_eq!(g.executable.as_deref(), Some("/jeu.exe"));
+        assert_eq!(g.updated.as_deref(), Some("2026-01-02"));
+        assert_eq!(g.lastplayed, Some(1700000000));
+        assert_eq!(g.installed_at, Some(1699999000));
+        assert_eq!(g.year, Some(2024));
+        assert_eq!(g.playtime_hours, Some(12.5));
+        assert_eq!(g.service.as_deref(), Some("gog"));
+        assert_eq!(g.service_id.as_deref(), Some("12345"));
+        assert_eq!(g.discord_id.as_deref(), Some("discord-1"));
+        assert!(g.custom_banner && g.custom_coverart && !g.custom_icon);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colonnes_absentes_restent_inconnues_sans_valeur_inventee() {
+        let dir = fixture_dir("colonnes-partielles");
+        let db = dir.join(DB_FILE_NAME);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, installed INTEGER, configpath TEXT);
+             INSERT INTO games VALUES (1, 'X', 1, 'x-1');",
+        )
+        .unwrap();
+        drop(conn);
+        let g = &discover(&db).unwrap()[0];
+        assert_eq!(g.sortname, None);
+        assert_eq!(g.playtime_hours, None);
+        assert_eq!(g.year, None);
+        assert_eq!(g.service, None);
+        assert!(g.categories.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn categories_favoris_et_jeux_masques_lus_sans_ecrire() {
+        let dir = fixture_dir("categories");
+        let db = dir.join(DB_FILE_NAME);
+        write_db(
+            &db,
+            "CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+             CREATE TABLE games_categories (game_id INTEGER, category_id INTEGER);
+             INSERT INTO games (id, name, installed, configpath) VALUES
+                 (1, 'A', 1, 'a-1'), (2, 'B', 1, 'b-2');
+             INSERT INTO categories (id, name) VALUES
+                 (1, '.hidden'), (2, 'favorite'), (3, 'action');
+             INSERT INTO games_categories (game_id, category_id) VALUES
+                 (1, 1), (1, 3), (2, 2);",
+        );
+        let games = discover(&db).unwrap();
+        assert!(games[0].is_hidden(), "catégorie .hidden réservée");
+        assert!(!games[0].is_favorite());
+        assert_eq!(
+            games[0].categories,
+            vec![".hidden".to_owned(), "action".to_owned()]
+        );
+        assert!(games[1].is_favorite(), "catégorie favorite réservée");
+        assert!(!games[1].is_hidden());
+        let before = fs::read(&db).unwrap();
+        let _ = discover(&db).unwrap();
+        assert_eq!(before, fs::read(&db).unwrap(), "lecture seule");
         let _ = fs::remove_dir_all(&dir);
     }
 

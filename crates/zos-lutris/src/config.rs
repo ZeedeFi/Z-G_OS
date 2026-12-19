@@ -99,46 +99,80 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Un fichier de jeu lu : sections et clés scalaires, dans l'ordre du fichier.
+/// Section, clé et paires d'une table imbriquée (`system: env:`, `<runner>: overrides:`).
+pub type NestedTable = (String, String, Vec<(String, String)>);
+
+/// Un fichier de jeu lu : sections, clés scalaires et tables imbriquées, dans l'ordre du fichier.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GameConfig {
     sections: Vec<(String, Vec<(String, String)>)>,
+    nested: Vec<NestedTable>,
 }
 
 impl GameConfig {
-    /// Lit les sections et les scalaires de premier niveau. Les valeurs imbriquées (listes,
-    /// dictionnaires) sont ignorées à la lecture et **conservées** à l'écriture.
+    /// Lit les sections, les scalaires de premier niveau et les tables de niveau deux
+    /// (`system: env:`, `<runner>: overrides:`). Les listes et les niveaux plus profonds sont
+    /// ignorés à la lecture et **conservés** à l'écriture.
     pub fn parse(text: &str) -> Self {
         let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        let mut nested: Vec<NestedTable> = Vec::new();
         let mut base: Option<usize> = None;
+        // Dernière clé de niveau un dont la valeur est vide : c'est un en-tête de table.
+        let mut table_header: Option<(usize, String, usize)> = None;
         for line in text.lines() {
             if line.trim().is_empty() || line.trim_start().starts_with('#') {
                 continue;
             }
             let indent = indent_of(line);
             if indent == 0 {
-                // Nouvelle section : le niveau d'indentation des clés est inconnu jusque-là.
                 if let Some(name) = section_header(line) {
                     sections.push((name.to_owned(), Vec::new()));
                     base = None;
+                    table_header = None;
                 }
                 continue;
             }
-            let Some(current) = sections.last_mut() else {
-                // Clé indentée avant toute section : le fichier n'est pas celui de Lutris.
+            let Some(section_index) = sections.len().checked_sub(1) else {
                 continue;
             };
-            // Seul le premier niveau indenté porte des clés ; en dessous, c'est une valeur
-            // imbriquée, conservée telle quelle et non exposée.
             let level = *base.get_or_insert(indent);
+            if indent > level {
+                if let Some((index, key, header_indent)) = &table_header {
+                    if *index == section_index && *header_indent == level {
+                        if let Some((subkey, value)) = scalar_entry(line.trim_start()) {
+                            if !subkey.is_empty() {
+                                let section = sections[section_index].0.clone();
+                                let entry = nested
+                                    .iter_mut()
+                                    .find(|(s, k, _)| s == &section && k == key);
+                                let values = match entry {
+                                    Some(entry) => &mut entry.2,
+                                    None => {
+                                        nested.push((section, key.clone(), Vec::new()));
+                                        &mut nested.last_mut().unwrap().2
+                                    }
+                                };
+                                values.push((subkey.to_owned(), decode_scalar(value)));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            table_header = None;
             if indent != level {
                 continue;
             }
             if let Some((key, value)) = scalar_entry(line.trim_start()) {
-                current.1.push((key.to_owned(), decode_scalar(value)));
+                let key = key.to_owned();
+                let value = decode_scalar(value);
+                if value.is_empty() {
+                    table_header = Some((section_index, key.clone(), level));
+                }
+                sections[section_index].1.push((key, value));
             }
         }
-        Self { sections }
+        Self { sections, nested }
     }
 
     /// Noms des sections présentes, dans l'ordre du fichier.
@@ -160,6 +194,20 @@ impl GameConfig {
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Toutes les tables imbriquées présentes, dans l'ordre du fichier.
+    pub fn mappings(&self) -> &[NestedTable] {
+        &self.nested
+    }
+
+    /// Contenu d'une table imbriquée, dans l'ordre du fichier. Aucune clé absente n'est inventée.
+    pub fn mapping(&self, section: &str, key: &str) -> &[(String, String)] {
+        self.nested
+            .iter()
+            .find(|(s, k, _)| s == section && k == key)
+            .map(|(_, _, values)| values.as_slice())
+            .unwrap_or_default()
     }
 
     /// Vrai si une section existe.
@@ -614,11 +662,24 @@ mod tests {
     }
 
     #[test]
+    fn tables_imbriquees_lues_sans_modifier_le_fichier() {
+        let cfg = GameConfig::parse(YAML);
+        assert_eq!(cfg.get("game", "exe"), Some("/games/celeste.exe"));
+        assert_eq!(
+            cfg.mapping("system", "env"),
+            &[("DXVK_HUD".to_owned(), "fps".to_owned())]
+        );
+        assert!(cfg.mapping("system", "absente").is_empty());
+        assert!(cfg.mapping("wine", "env").is_empty());
+    }
+
+    #[test]
     fn chemin_de_fichier_valide() {
         let paths = LutrisPaths {
             config_dir: PathBuf::from("/home/u/.config/lutris"),
             data_dir: PathBuf::from("/home/u/.local/share/lutris"),
             db_path: PathBuf::from("/home/u/.local/share/lutris/pga.db"),
+            data_home: PathBuf::from("/home/u/.local/share"),
         };
         assert_eq!(
             config_path(&paths, "celeste-1700000000").unwrap(),

@@ -93,3 +93,42 @@ FIELD	F_SECTION	EBS8YVLN	-	Section d'un fichier de jeu Lutris (game, system, run
 FIELD	F_CONFIG_KEY	GJPGE3U8	-	Clé d'une section de fichier de jeu
 FIELD	F_CONFIG_VALUE	AXVHAGUW	-	Valeur scalaire d'une clé de fichier de jeu
 FIELD	F_SECTIONS	FDLQ921U	-	Sections et clés d'un fichier de jeu (objet section → objet clé → valeur)
+OP	OP_LUTRIS_INVENTORY	Z1BTRU74	User	Inventaire Lutris : chemins, runners, runtimes, dependances (lecture seule)
+OP	OP_LUTRIS_GAME_DETAILS	XUWETROL	User	Details complets d un jeu Lutris (colonnes, categories, illustrations, configuration)
+FIELD	F_SORTNAME	XUZTYPS3	-	Nom de tri du jeu Lutris
+FIELD	F_INSTALLER_SLUG	NK6ZFOQH	-	Slug de l installateur Lutris
+FIELD	F_PARENT_SLUG	CBK6D9NM	-	Slug du jeu parent Lutris
+FIELD	F_GAME_EXECUTABLE	QB843QCT	-	Executable configure du jeu (colonne inutilisee ou cle game.exe)
+FIELD	F_GAME_UPDATED	SVC3D2CC	-	Date updated de la ligne games
+FIELD	F_LASTPLAYED	AJT2Q80U	-	Derniere utilisation (secondes Unix)
+FIELD	F_INSTALLED_AT	I0P5GMR6	-	Date d installation (secondes Unix)
+FIELD	F_GAME_YEAR	SDKS0AJC	-	Annee de sortie du jeu
+FIELD	F_PLAYTIME_HOURS	O3H0NGPM	-	Temps de jeu Lutris en heures
+FIELD	F_GAME_SERVICE	WNSP2M6S	-	Service d origine du jeu
+FIELD	F_SERVICE_ID	C53Q6L2H	-	Identifiant externe du jeu chez le service
+FIELD	F_DISCORD_ID	X4Z57HI3	-	Identifiant Discord du jeu
+FIELD	F_CATEGORIES	B6ID836G	-	Categories associees au jeu
+FIELD	F_IS_HIDDEN	X6DAN64E	-	Jeu masque via la categorie .hidden
+FIELD	F_IS_FAVORITE	JWRCHE2I	-	Jeu favori via la categorie favorite
+FIELD	F_ART_PATH	H0LUNNIQ	-	Chemin d illustration local resolu
+FIELD	F_ART_KIND	S2JZ0UBA	-	Type d illustration (coverart, banner, icon)
+FIELD	F_ART_EXISTS	WA7YUCCQ	-	Vrai si le fichier d illustration existe reellement
+FIELD	F_RUNNERS	EVYA1JK1	-	Definitions de runners et etat installe
+FIELD	F_RUNTIME_COMPONENTS	PEGMMQ15	-	Composants du runtime presents
+FIELD	F_DEPENDENCIES	X47ZC9OJ	-	Outils systeme detectes
+FIELD	F_CONFIG_DIR	CMVZJTC3	-	Repertoire de configuration Lutris
+FIELD	F_DATA_DIR	K53FDRPV	-	Repertoire de donnees Lutris
+FIELD	F_DB_PATH	RM71D4T0	-	Chemin de pga.db
+FIELD	F_GAMES_DIR	N4C06W3S	-	Repertoire des fichiers YAML de jeu
+FIELD	F_COVERART_DIR	QMOGRLWR	-	Repertoire des jaquettes
+FIELD	F_BANNERS_DIR	DRA94YXG	-	Repertoire des bannieres
+FIELD	F_ICONS_DIR	VG6JADKC	-	Repertoire des icones
+FIELD	F_RUNNER_NAME	C201XCD6	-	Nom du runner
+FIELD	F_RUNNER_SOURCE	XGVT7BHC	-	Origine de la definition (python, json)
+FIELD	F_RUNNER_INSTALLED	PSI17AH9	-	Vrai si l installation du runner est prouvee
+FIELD	F_RUNNER_VERSION	VU12P0PX	-	Version lue sur une commande reelle
+FIELD	F_COMPONENT_VERSION	XYIE8BHZ	-	Version d un composant du runtime
+FIELD	F_TOOL_AVAILABLE	GON3MD1G	-	Vrai si un outil systeme est present
+FIELD	F_COMPONENT_NAME	IET0SOMU	-	Nom du composant runtime
+FIELD	F_TOOL_NAME	MR8MK8BW	-	Nom de l outil systeme
+FIELD	F_ART	G6S2KS6D	-	Illustrations locales resolues d un jeu

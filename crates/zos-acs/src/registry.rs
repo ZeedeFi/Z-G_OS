@@ -24,6 +24,8 @@ pub const OP_GAME_STATS: &str = "FR9RHYL6";
 pub const OP_LUTRIS_GAME_CONFIG: &str = "X7SCSMIW";
 pub const OP_LUTRIS_GAME_CONFIG_SET: &str = "S2MK5EFQ";
 pub const OP_LUTRIS_GAME_RENAME: &str = "SDHEQWI8";
+pub const OP_LUTRIS_INVENTORY: &str = "Z1BTRU74";
+pub const OP_LUTRIS_GAME_DETAILS: &str = "XUWETROL";
 
 // Champs
 pub const F_VERSION: &str = "T1NYFR0Y";
@@ -82,6 +84,43 @@ pub const F_SECTION: &str = "EBS8YVLN";
 pub const F_CONFIG_KEY: &str = "GJPGE3U8";
 pub const F_CONFIG_VALUE: &str = "AXVHAGUW";
 pub const F_SECTIONS: &str = "FDLQ921U";
+pub const F_SORTNAME: &str = "XUZTYPS3";
+pub const F_INSTALLER_SLUG: &str = "NK6ZFOQH";
+pub const F_PARENT_SLUG: &str = "CBK6D9NM";
+pub const F_GAME_EXECUTABLE: &str = "QB843QCT";
+pub const F_GAME_UPDATED: &str = "SVC3D2CC";
+pub const F_LASTPLAYED: &str = "AJT2Q80U";
+pub const F_INSTALLED_AT: &str = "I0P5GMR6";
+pub const F_GAME_YEAR: &str = "SDKS0AJC";
+pub const F_PLAYTIME_HOURS: &str = "O3H0NGPM";
+pub const F_GAME_SERVICE: &str = "WNSP2M6S";
+pub const F_SERVICE_ID: &str = "C53Q6L2H";
+pub const F_DISCORD_ID: &str = "X4Z57HI3";
+pub const F_CATEGORIES: &str = "B6ID836G";
+pub const F_IS_HIDDEN: &str = "X6DAN64E";
+pub const F_IS_FAVORITE: &str = "JWRCHE2I";
+pub const F_ART_PATH: &str = "H0LUNNIQ";
+pub const F_ART_KIND: &str = "S2JZ0UBA";
+pub const F_ART_EXISTS: &str = "WA7YUCCQ";
+pub const F_RUNNERS: &str = "EVYA1JK1";
+pub const F_RUNTIME_COMPONENTS: &str = "PEGMMQ15";
+pub const F_DEPENDENCIES: &str = "X47ZC9OJ";
+pub const F_CONFIG_DIR: &str = "CMVZJTC3";
+pub const F_DATA_DIR: &str = "K53FDRPV";
+pub const F_DB_PATH: &str = "RM71D4T0";
+pub const F_GAMES_DIR: &str = "N4C06W3S";
+pub const F_COVERART_DIR: &str = "QMOGRLWR";
+pub const F_BANNERS_DIR: &str = "DRA94YXG";
+pub const F_ICONS_DIR: &str = "VG6JADKC";
+pub const F_RUNNER_NAME: &str = "C201XCD6";
+pub const F_RUNNER_SOURCE: &str = "XGVT7BHC";
+pub const F_RUNNER_INSTALLED: &str = "PSI17AH9";
+pub const F_RUNNER_VERSION: &str = "VU12P0PX";
+pub const F_COMPONENT_VERSION: &str = "XYIE8BHZ";
+pub const F_TOOL_AVAILABLE: &str = "GON3MD1G";
+pub const F_COMPONENT_NAME: &str = "IET0SOMU";
+pub const F_TOOL_NAME: &str = "MR8MK8BW";
+pub const F_ART: &str = "G6S2KS6D";
 
 // Codes
 pub const C_OK: &str = "NE89Y4F1";
@@ -100,7 +139,7 @@ pub const C_INVALID_STATE: &str = "Q1HAD2Y3";
 pub const C_BACKEND_ERROR: &str = "HSWRMK7L";
 
 /// Version du registre. Incrémentée à chaque ajout d'identifiant ; documentée dans acs/REGISTRY.md.
-pub const REGISTRY_VERSION: u32 = 10;
+pub const REGISTRY_VERSION: u32 = 11;
 
 /// Tous les identifiants, pour les tests de format et d'unicité.
 pub const ALL: &[(&str, &str)] = &[
@@ -196,6 +235,45 @@ pub const ALL: &[(&str, &str)] = &[
     ("F_CONFIG_KEY", F_CONFIG_KEY),
     ("F_CONFIG_VALUE", F_CONFIG_VALUE),
     ("F_SECTIONS", F_SECTIONS),
+    ("OP_LUTRIS_INVENTORY", OP_LUTRIS_INVENTORY),
+    ("OP_LUTRIS_GAME_DETAILS", OP_LUTRIS_GAME_DETAILS),
+    ("F_SORTNAME", F_SORTNAME),
+    ("F_INSTALLER_SLUG", F_INSTALLER_SLUG),
+    ("F_PARENT_SLUG", F_PARENT_SLUG),
+    ("F_GAME_EXECUTABLE", F_GAME_EXECUTABLE),
+    ("F_GAME_UPDATED", F_GAME_UPDATED),
+    ("F_LASTPLAYED", F_LASTPLAYED),
+    ("F_INSTALLED_AT", F_INSTALLED_AT),
+    ("F_GAME_YEAR", F_GAME_YEAR),
+    ("F_PLAYTIME_HOURS", F_PLAYTIME_HOURS),
+    ("F_GAME_SERVICE", F_GAME_SERVICE),
+    ("F_SERVICE_ID", F_SERVICE_ID),
+    ("F_DISCORD_ID", F_DISCORD_ID),
+    ("F_CATEGORIES", F_CATEGORIES),
+    ("F_IS_HIDDEN", F_IS_HIDDEN),
+    ("F_IS_FAVORITE", F_IS_FAVORITE),
+    ("F_ART_PATH", F_ART_PATH),
+    ("F_ART_KIND", F_ART_KIND),
+    ("F_ART_EXISTS", F_ART_EXISTS),
+    ("F_RUNNERS", F_RUNNERS),
+    ("F_RUNTIME_COMPONENTS", F_RUNTIME_COMPONENTS),
+    ("F_DEPENDENCIES", F_DEPENDENCIES),
+    ("F_CONFIG_DIR", F_CONFIG_DIR),
+    ("F_DATA_DIR", F_DATA_DIR),
+    ("F_DB_PATH", F_DB_PATH),
+    ("F_GAMES_DIR", F_GAMES_DIR),
+    ("F_COVERART_DIR", F_COVERART_DIR),
+    ("F_BANNERS_DIR", F_BANNERS_DIR),
+    ("F_ICONS_DIR", F_ICONS_DIR),
+    ("F_RUNNER_NAME", F_RUNNER_NAME),
+    ("F_RUNNER_SOURCE", F_RUNNER_SOURCE),
+    ("F_RUNNER_INSTALLED", F_RUNNER_INSTALLED),
+    ("F_RUNNER_VERSION", F_RUNNER_VERSION),
+    ("F_COMPONENT_VERSION", F_COMPONENT_VERSION),
+    ("F_TOOL_AVAILABLE", F_TOOL_AVAILABLE),
+    ("F_COMPONENT_NAME", F_COMPONENT_NAME),
+    ("F_TOOL_NAME", F_TOOL_NAME),
+    ("F_ART", F_ART),
 ];
 
 #[cfg(test)]
@@ -214,6 +292,6 @@ mod tests {
 
     #[test]
     fn nombre_d_identifiants() {
-        assert_eq!(ALL.len(), 92);
+        assert_eq!(ALL.len(), 131);
     }
 }

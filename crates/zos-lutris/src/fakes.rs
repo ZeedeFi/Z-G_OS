@@ -21,6 +21,8 @@ pub struct FakeEnv {
     pub files: BTreeMap<PathBuf, String>,
     /// Dossiers existants simulés.
     pub dirs: BTreeSet<PathBuf>,
+    /// Entrées simulées d'un dossier (chemin -> enfants).
+    pub dir_entries: BTreeMap<PathBuf, Vec<PathBuf>>,
     /// Écritures simulées : `Some` = contenu écrit, `None` = fichier supprimé ou déplacé.
     pub overlay: Mutex<BTreeMap<PathBuf, Option<String>>>,
 }
@@ -38,6 +40,14 @@ impl FakeEnv {
 
     pub fn with_dir(mut self, path: &str) -> Self {
         self.dirs.insert(PathBuf::from(path));
+        self
+    }
+
+    pub fn with_entries(mut self, path: &str, entries: &[&str]) -> Self {
+        let dir = PathBuf::from(path);
+        self.dirs.insert(dir.clone());
+        let children = entries.iter().map(|entry| dir.join(entry)).collect();
+        self.dir_entries.insert(dir, children);
         self
     }
 }
@@ -76,6 +86,15 @@ impl Environment for FakeEnv {
     }
     fn is_dir(&self, path: &Path) -> bool {
         self.dirs.contains(path)
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        if self.overlay().contains_key(path) {
+            return self.visible(path).is_some();
+        }
+        self.files.contains_key(path)
+    }
+    fn list_dir(&self, path: &Path) -> Vec<PathBuf> {
+        self.dir_entries.get(path).cloned().unwrap_or_default()
     }
     fn write_file(&self, path: &Path, content: &str) -> io::Result<()> {
         self.overlay()

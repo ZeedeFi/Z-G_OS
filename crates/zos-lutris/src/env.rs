@@ -24,6 +24,15 @@ pub trait Environment: Send + Sync {
     fn is_dir(&self, _path: &Path) -> bool {
         false
     }
+    /// Vrai si `path` est un fichier régulier existant. Sert à distinguer un chemin d'illustration
+    /// réellement présent d'un simple chemin calculé ; absent par défaut dans les doublures.
+    fn is_file(&self, _path: &Path) -> bool {
+        false
+    }
+    /// Noms des entrées d'un dossier. Absent par défaut : aucune liste n'est inventée.
+    fn list_dir(&self, _path: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
     /// Écrit un fichier complet. Indisponible par défaut : une doublure qui n'écrit pas ne peut pas
     /// laisser croire qu'une écriture a eu lieu.
     fn write_file(&self, _path: &Path, _content: &str) -> io::Result<()> {
@@ -77,6 +86,17 @@ impl Environment for SystemEnvironment {
 
     fn is_dir(&self, path: &Path) -> bool {
         fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+    }
+
+    fn list_dir(&self, path: &Path) -> Vec<PathBuf> {
+        match fs::read_dir(path) {
+            Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Écrit puis synchronise sur disque (`fsync`) : le `rename` qui suit ne peut pas publier un

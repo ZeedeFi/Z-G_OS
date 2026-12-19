@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TSV = ROOT / "acs" / "registry.tsv"
 RUST = ROOT / "crates" / "zos-acs" / "src" / "registry.rs"
 DOC = ROOT / "acs" / "REGISTRY.md"
-VERSION = 10
+VERSION = 11
 ALPHA = string.ascii_uppercase + string.digits
 
 
