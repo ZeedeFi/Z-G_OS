@@ -3,7 +3,9 @@
 Les FLAC fournis sont conservés comme masters. L'UI intègre et lit les effets WAV PCM s16le
 générés sans rééchantillonnage; les SFX sont pré-décodés une seule fois en mémoire. La musique
 d'accueil est embarquée en FLAC sans perte (42 Mo au lieu de 111 Mo en WAV, limite GitHub) et
-boucle en flux à 75 %; les effets jouent à 100 % sur quatre voix.
+boucle en flux à 65 %. Les effets jouent sur une voix unique à 80 % (son de fête/bienvenue à
+60 %) : un nouveau son coupe immédiatement le précédent, comme sur les interfaces PS3/PS4/PS5,
+pour éviter l'empilement et les résidus lors d'un défilement rapide.
 
 | Fichier UI | Source | Rôle |
 |---|---|---|

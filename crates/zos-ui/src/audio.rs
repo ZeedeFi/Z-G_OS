@@ -6,13 +6,27 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use rodio::{buffer::SamplesBuffer, Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{ChannelCount, Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 
-const BGM_VOLUME: f32 = 0.75;
-const SFX_VOLUME: f32 = 1.0;
+/// Musique de fond à 65 %.
+const BGM_VOLUME: f32 = 0.65;
+/// Effets, navigation et sons système à 80 %.
+const SFX_VOLUME: f32 = 0.80;
+/// Son de fête (animation de bienvenue) à 60 %, plus discret que les effets.
+const WELCOME_VOLUME: f32 = 0.60;
 const SFX_TARGET_PEAK: f32 = 0.708;
 const SFX_MAX_GAIN: f32 = 24.0;
+/// Tous les WAV d'effets embarqués sont mono 48 kHz ; le mixer les adapte à la sortie.
+const SFX_CHANNELS: ChannelCount = 1;
+const SFX_SAMPLE_RATE: u32 = 48_000;
+
+/// Clé d'un asset : adresse et taille des octets intégrés (identifient l'asset sans copie).
+type SfxKey = (usize, usize);
+/// Échantillons pré-décodés, normalisés et prêts à jouer.
+type DecodedSfx = (u16, u32, Arc<[f32]>);
+type SfxCache = HashMap<SfxKey, DecodedSfx>;
 
 /// Musique de fond de l'accueil (FLAC sans perte 16 bits / 44,1 kHz, 10:56).
 pub const BGM_HOME: &[u8] = include_bytes!("../assets/audio/bgm_home.flac");
@@ -116,6 +130,107 @@ impl Sfx {
     pub fn is_bgm(self) -> bool {
         matches!(self, Sfx::BgmHome)
     }
+
+    /// Gain appliqué au son (la musique a son propre volume sur le sink BGM).
+    pub fn volume(self) -> f32 {
+        match self {
+            Sfx::BgmHome => BGM_VOLUME,
+            Sfx::Welcome => WELCOME_VOLUME,
+            _ => SFX_VOLUME,
+        }
+    }
+}
+
+/// Son actuellement joué par la voix unique des effets.
+struct VoiceBuffer {
+    samples: Arc<[f32]>,
+    volume: f32,
+}
+
+#[derive(Default)]
+struct VoiceState {
+    current: Option<VoiceBuffer>,
+    position: usize,
+    muted: bool,
+}
+
+/// Voix unique des effets, sur le modèle des interfaces PS3/PS4/PS5 : un nouveau son coupe
+/// immédiatement celui en cours. On évite ainsi l'empilement des sons et les résidus quand on
+/// parcourt rapidement le carrousel. Tant qu'aucun son n'est en cours, la voix émet du silence.
+#[derive(Clone, Default)]
+struct SfxVoice {
+    state: Arc<Mutex<VoiceState>>,
+}
+
+impl SfxVoice {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn play(&self, samples: Arc<[f32]>, volume: f32) {
+        let mut state = self.state.lock().unwrap();
+        state.current = Some(VoiceBuffer { samples, volume });
+        state.position = 0;
+    }
+
+    fn set_muted(&self, muted: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.muted = muted;
+        if muted {
+            state.current = None;
+            state.position = 0;
+        }
+    }
+}
+
+impl Iterator for SfxVoice {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let mut state = self.state.lock().unwrap();
+        if state.muted {
+            return Some(0.0);
+        }
+        let Some(voice) = state.current.as_ref() else {
+            return Some(0.0);
+        };
+        let sample = voice.samples.get(state.position).copied();
+        let volume = voice.volume;
+        let length = voice.samples.len();
+        match sample {
+            Some(sample) => {
+                state.position += 1;
+                if state.position >= length {
+                    state.current = None;
+                    state.position = 0;
+                }
+                Some(sample * volume)
+            }
+            None => {
+                state.current = None;
+                state.position = 0;
+                Some(0.0)
+            }
+        }
+    }
+}
+
+impl Source for SfxVoice {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        SFX_CHANNELS
+    }
+
+    fn sample_rate(&self) -> u32 {
+        SFX_SAMPLE_RATE
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 /// Moteur audio abstrait, indépendant d'egui et de la sortie système.
@@ -145,12 +260,12 @@ impl AudioEngine for SilentAudio {
     }
 }
 
-/// Moteur rodio : les deux sinks (effets et musique) sont ajoutés au mixer d'un seul flux de
-/// sortie, afin de ne pas ouvrir plusieurs périphériques audio.
+/// Moteur rodio : la voix des effets et le sink de la musique sont ajoutés au mixer d'un seul
+/// flux de sortie, afin de ne pas ouvrir plusieurs périphériques audio.
 pub struct RodioAudio {
     _output: Option<OutputStream>,
-    sfx: Vec<Sink>,
-    sfx_samples: HashMap<(usize, usize), (u16, u32, Vec<f32>)>,
+    voice: SfxVoice,
+    sfx_samples: SfxCache,
     bgm: Option<Sink>,
     muted: bool,
 }
@@ -169,7 +284,7 @@ impl RodioAudio {
                 eprintln!("Z-G OS UI : sortie audio indisponible : {error}");
                 return Self {
                     _output: None,
-                    sfx: Vec::new(),
+                    voice: SfxVoice::new(),
                     sfx_samples: HashMap::new(),
                     bgm: None,
                     muted: false,
@@ -177,28 +292,22 @@ impl RodioAudio {
             }
         };
 
-        let sfx = (0..4)
-            .map(|_| {
-                let (sink, source) = Sink::new();
-                output.mixer().add(source);
-                sink.set_volume(SFX_VOLUME);
-                sink
-            })
-            .collect();
+        let voice = SfxVoice::new();
+        output.mixer().add(voice.clone());
         let (bgm, bgm_output) = Sink::new();
         output.mixer().add(bgm_output);
         let sfx_samples = Self::load_sfx_samples();
 
         Self {
             _output: Some(output),
-            sfx,
+            voice,
             sfx_samples,
             bgm: Some(bgm),
             muted: false,
         }
     }
 
-    fn load_sfx_samples() -> HashMap<(usize, usize), (u16, u32, Vec<f32>)> {
+    fn load_sfx_samples() -> SfxCache {
         let mut samples = HashMap::new();
         for sfx in ALL_SFX {
             let asset = sfx.asset();
@@ -210,9 +319,15 @@ impl RodioAudio {
                 Ok(decoder) => {
                     let channels = decoder.channels();
                     let sample_rate = decoder.sample_rate();
+                    if channels != SFX_CHANNELS || sample_rate != SFX_SAMPLE_RATE {
+                        eprintln!(
+                            "Z-G OS UI : effet audio au format inattendu ({sfx:?}) : {channels} canaux, {sample_rate} Hz"
+                        );
+                        continue;
+                    }
                     let mut data: Vec<f32> = decoder.collect();
                     normalize_sfx(&mut data);
-                    samples.insert(key, (channels, sample_rate, data));
+                    samples.insert(key, (channels, sample_rate, Arc::from(data)));
                 }
                 Err(error) => {
                     eprintln!("Z-G OS UI : effet audio illisible ({sfx:?}) : {error}");
@@ -228,18 +343,10 @@ impl AudioEngine for RodioAudio {
         if self.muted || sfx.is_bgm() {
             return;
         }
-        let Some(sink) = self
-            .sfx
-            .iter()
-            .find(|sink| sink.empty())
-            .or_else(|| self.sfx.iter().min_by_key(|sink| sink.len()))
-        else {
-            return;
-        };
         let asset = sfx.asset();
         let key = (asset.as_ptr() as usize, asset.len());
-        if let Some((channels, sample_rate, samples)) = self.sfx_samples.get(&key) {
-            sink.append(SamplesBuffer::new(*channels, *sample_rate, samples.clone()));
+        if let Some((_, _, samples)) = self.sfx_samples.get(&key) {
+            self.voice.play(samples.clone(), sfx.volume());
         }
     }
 
@@ -268,10 +375,7 @@ impl AudioEngine for RodioAudio {
 
     fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
-        let sfx_volume = if muted { 0.0 } else { SFX_VOLUME };
-        for sink in &self.sfx {
-            sink.set_volume(sfx_volume);
-        }
+        self.voice.set_muted(muted);
         if let Some(sink) = &self.bgm {
             sink.set_volume(if muted { 0.0 } else { BGM_VOLUME });
         }
@@ -375,5 +479,61 @@ mod tests {
                 .iter()
                 .all(|sample| sample.abs() <= SFX_TARGET_PEAK + 1e-4));
         }
+    }
+
+    #[test]
+    fn tous_les_effets_sont_mono_48_khz() {
+        for sfx in ALL_SFX {
+            if sfx.is_bgm() {
+                continue;
+            }
+            let decoder =
+                Decoder::new(Cursor::new(sfx.asset())).unwrap_or_else(|e| panic!("{sfx:?}: {e}"));
+            assert_eq!(decoder.channels(), SFX_CHANNELS, "canaux de {sfx:?}");
+            assert_eq!(
+                decoder.sample_rate(),
+                SFX_SAMPLE_RATE,
+                "fréquence de {sfx:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_nouveau_son_coupe_immediatement_le_precedent() {
+        let voice = SfxVoice::new();
+        voice.play(Arc::from([0.5f32, 0.5, 0.5, 0.5]), 1.0);
+        let mut sortie = voice.clone();
+        assert_eq!(sortie.next(), Some(0.5));
+
+        // Le deuxième son remplace le premier sans attendre sa fin.
+        voice.play(Arc::from([-0.25f32, -0.25]), 0.8);
+        assert!((sortie.next().unwrap() - -0.2).abs() < 1e-6);
+        assert!((sortie.next().unwrap() - -0.2).abs() < 1e-6);
+        // Puis silence : aucun résidu de l'ancien son ni du nouveau.
+        assert_eq!(sortie.next(), Some(0.0));
+        assert_eq!(sortie.next(), Some(0.0));
+    }
+
+    #[test]
+    fn le_mode_muet_coupe_la_sortie_des_effets() {
+        let voice = SfxVoice::new();
+        voice.play(Arc::from([0.5f32, 0.5]), 1.0);
+        let mut sortie = voice.clone();
+        assert_eq!(sortie.next(), Some(0.5));
+        voice.set_muted(true);
+        assert_eq!(sortie.next(), Some(0.0));
+        assert_eq!(sortie.next(), Some(0.0));
+    }
+
+    #[test]
+    fn mixage_attendu_musique_et_effets() {
+        assert_eq!(BGM_VOLUME, 0.65);
+        assert_eq!(SFX_VOLUME, 0.80);
+        assert_eq!(WELCOME_VOLUME, 0.60);
+        assert_eq!(Sfx::FocusMove.volume(), 0.80);
+        assert_eq!(Sfx::Confirm.volume(), 0.80);
+        assert_eq!(Sfx::Notification.volume(), 0.80);
+        assert_eq!(Sfx::Error.volume(), 0.80);
+        assert_eq!(Sfx::Welcome.volume(), 0.60);
     }
 }

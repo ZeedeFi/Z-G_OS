@@ -1,5 +1,15 @@
 # Journal des modifications
 
+## Non publié — Audio : voix unique et mixage rééquilibré
+
+- Les effets jouent sur une **voix unique** (`SfxVoice` dans `audio.rs`) : tout nouveau son coupe
+  immédiatement le précédent, comme sur PS3/PS4/PS5. Fini l'empilement des sons de navigation
+  lors d'un défilement rapide du carrousel et les résidus qui cassaient la sortie.
+- Mixage : musique de fond à **65 %**, effets/navigation/sons système à **80 %**, son de fête
+  (bienvenue) à **60 %**. Le mode muet produit un silence net sans vider la file.
+- Les WAV d'effets sont vérifiés mono 48 kHz (format attendu par la voix).
+- Tests ajoutés : interruption immédiate, muet, mixage, format des assets.
+
 ## Non publié — Refonte visuelle premium de `zos-ui`
 
 Modification du style uniquement : aucune logique de navigation, d'audio ni d'entrée n'a changé.
